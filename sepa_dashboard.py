@@ -445,7 +445,13 @@ header{padding:16px 20px 8px}h1{font-size:20px;margin:0 0 4px}.sub{color:var(--m
 .tab{border:1px solid var(--line);background:var(--card);border-radius:999px;padding:6px 12px;cursor:pointer;font-size:13px}
 .tab.on{background:var(--ink);color:#fff;border-color:var(--ink)}.tab .n{opacity:.7;margin-left:4px}
 main{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:14px;padding:6px 20px 30px}
-@media(max-width:1000px){main{grid-template-columns:minmax(0,1fr)}#chartbox{order:-1;position:static}.cv{height:360px}.search input{width:140px}}
+.back{display:none}
+@media(max-width:1000px){main{grid-template-columns:minmax(0,1fr);padding:6px 10px 30px}#chartbox{position:relative;top:auto;z-index:2;scroll-margin-top:56px}.cv{height:340px}
+ .tabs{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:8px 10px;scrollbar-width:none}.tabs::-webkit-scrollbar{display:none}.tab{flex:0 0 auto}
+ .search{flex:0 0 auto;margin-left:0}.search input{width:150px}
+ .kpis{flex-wrap:nowrap;overflow-x:auto;padding:6px 10px;scrollbar-width:none}.kpis::-webkit-scrollbar{display:none}.kpi{flex:0 0 auto;min-width:110px}
+ .tblwrap{max-height:52vh}header{padding:12px 12px 4px}
+ .back{display:inline-block;border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 8px;font-size:12px;margin-right:6px;cursor:pointer}}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
 .desc{color:var(--mute);font-size:12px;margin:0 0 8px;line-height:1.5}
 .tblwrap{overflow:auto;max-height:72vh}
@@ -475,7 +481,7 @@ tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;mi
 <main>
  <section class="card"><p class="desc" id="desc"></p><div class="tblwrap"><table id="tbl"></table></div></section>
  <section class="card" id="chartbox">
-  <div class="rng"><button data-n="130">6か月</button><button data-n="260" class="on">1年</button></div>
+  <div class="rng"><button class="back" id="back">↑ 一覧にもどる</button><button data-n="130">6か月</button><button data-n="260" class="on">1年</button></div>
   <div id="ctitle">銘柄をクリックしてね</div><div id="cinfo"></div>
   <div class="cv" id="cv"><canvas id="c1"></canvas><canvas id="c2"></canvas><div id="tip"></div></div>
   <div class="legend" id="legend"></div>
@@ -522,7 +528,7 @@ function table(q=""){let L=D.lists.find(l=>l.id==cur);$("desc").textContent=L.de
   else if(k=="code")v=v;else{cls+=" "+sgn(["ret1d","dd","dev25","d200"].includes(k)?v:null);v=fmt(v,k=="last"?1:1)}
   return `<td class="${cls}">${v}</td>`}).join("")+"</tr>").join("")+"</tbody>";
  document.querySelectorAll("#tbl th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortA=sortK==k?!sortA:false;sortK=k;table($("q").value.trim())});
- document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>{selCode=tr.dataset.c;document.querySelectorAll("#tbl tr.sel").forEach(x=>x.classList.remove("sel"));tr.classList.add("sel");show(selCode)});
+ document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>{selCode=tr.dataset.c;document.querySelectorAll("#tbl tr.sel").forEach(x=>x.classList.remove("sel"));tr.classList.add("sel");show(selCode);toChart()});
  if(!selCode||!rows.find(r=>r.code==selCode))selCode=rows[0].code;
  document.querySelector(`#tbl tbody tr[data-c="${selCode}"]`)?.classList.add("sel");show(selCode);}
 function ftable(L,rows,q){
@@ -534,7 +540,7 @@ function ftable(L,rows,q){
   return `<td class="${cls}">${v}</td>`}).join("")+"</tr>").join("")+"</tbody>";
  document.querySelectorAll("#tbl th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortA=sortK==k?!sortA:false;sortK=k;table($("q").value.trim())});
  const pick=tr=>{selCode=tr.dataset.c;document.querySelectorAll("#tbl tr.sel").forEach(x=>x.classList.remove("sel"));tr.classList.add("sel");show(selCode,rows.find(r=>r.code==tr.dataset.c&&(r.sd||"")==tr.dataset.s))};
- document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>pick(tr));
+ document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>{pick(tr);toChart()});
  const first=[...document.querySelectorAll("#tbl tbody tr")].find(tr=>tr.dataset.c==selCode)||document.querySelector("#tbl tbody tr");pick(first);}
 function rowOf(code){return D.lists.find(l=>l.id=="all").rows.find(r=>r.code==code)}
 function showF7(code,f){const C=D.charts[code],a=rowOf(code),L=D.lists.find(l=>l.id==cur);
@@ -593,6 +599,9 @@ function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelR
  const tch=e=>{const t=e.touches[0];if(!t)return;ov.onmousemove({clientX:t.clientX});e.preventDefault()};
  ov.ontouchstart=tch;ov.ontouchmove=tch;ov.ontouchend=()=>setTimeout(()=>{o.clearRect(0,0,W,H);tip.style.display="none"},1500);}
 document.querySelectorAll(".rng button").forEach(b=>b.onclick=()=>{span=+b.dataset.n;document.querySelectorAll(".rng button").forEach(x=>x.classList.toggle("on",x==b));if(selCode&&D.charts[selCode])draw(D.charts[selCode])});
+const mob=()=>window.matchMedia("(max-width:1000px)").matches;
+function toChart(){if(mob())$("chartbox").scrollIntoView({behavior:"smooth",block:"start"})}
+$("back").onclick=()=>{const t=document.querySelector("#tbl tr.sel")||$("tbl");document.querySelector("main").scrollIntoView({behavior:"smooth",block:"start"});setTimeout(()=>t.scrollIntoView({block:"nearest"}),400)};
 window.onresize=()=>{if(selCode&&D.charts[selCode])draw(D.charts[selCode])};
 legend();head();tabs();table();
 </script></body></html>"""
