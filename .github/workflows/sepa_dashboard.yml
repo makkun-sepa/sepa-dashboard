@@ -1,28 +1,48 @@
-# 平日17:00(日本時間)にSEPAダッシュボードを作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
+# 平日17:00(日本時間)にSEPAダッシュボード＋F7を作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
 name: SEPA dashboard
-
 on:
   schedule:
     - cron: "0 8 * * 1-5"    # UTC 8:00 = 日本時間 17:00（月〜金）
-  workflow_dispatch:          # Actions 画面の「Run workflow」ボタンで手動実行もできる
-
+  workflow_dispatch:
 permissions:
   contents: write
-
+concurrency:
+  group: sepa-dashboard
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Install
         run: pip install yfinance pandas numpy requests
-
+      # 全銘柄3年分のJ-Quantsデータを保存しておく場所（初回だけ取得に20〜30分、2回目からは数分）
+      - name: Restore J-Quants cache
+        uses: actions/cache/restore@v4
+        with:
+          path: jq_cache
+          key: jq-cache-${{ github.run_id }}
+          restore-keys: jq-cache-
+      - name: F7（全銘柄：上方修正7日以内×SEPAブレイク×信用OK）
+        continue-on-error: true
+        timeout-minutes: 60
+        env:
+          TZ: Asia/Tokyo
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: |
+          rm -f f7/f7_data.json
+          python f7_build.py
+      - name: Save J-Quants cache
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: jq_cache
+          key: jq-cache-${{ github.run_id }}
       - name: Build dashboard
         env:
           TZ: Asia/Tokyo
@@ -30,11 +50,12 @@ jobs:
         run: |
           python sepa_dashboard.py --no-open \
             --out docs/index.html --reports-dir docs/reports
-
       - name: Commit
         run: |
           git config user.name  "github-actions"
           git config user.email "github-actions@users.noreply.github.com"
-          git add docs; if [ -d history ]; then git add history; fi
+          git add docs
+          if [ -d history ]; then git add history; fi
+          if [ -f f7/f7_paper_log.csv ]; then git add f7/f7_paper_log.csv; fi
           git diff --cached --quiet || git commit -m "SEPA dashboard $(TZ=Asia/Tokyo date +%F)"
           git push
