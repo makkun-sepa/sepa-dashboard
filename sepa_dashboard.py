@@ -415,12 +415,29 @@ def render(t, lists, charts, benches, meta, f7_lists=()) -> str:
                        ret1d=round(float(pct(bc.iloc[-1], bc.iloc[-2])), 2),
                        d50=round(float(pct(bc.iloc[-1], bc.rolling(50).mean().iloc[-1])), 1),
                        d200=round(float(pct(bc.iloc[-1], bc.rolling(200).mean().iloc[-1])), 1)))
+    regime = None  # 地合い：TOPIX（なければ日経平均）の終値が200日平均より上なら新規買いOK
+    for label in ("TOPIX", "日経平均"):
+        bdf = benches.get(label)
+        if bdf is None or len(bdf) < 200:
+            continue
+        bc = bdf["Close"].dropna()
+        ma = bc.rolling(200).mean()
+        on = (bc > ma).where(ma.notna())
+        st = on.dropna()
+        cur = bool(st.iloc[-1])
+        chg = st[st != cur]
+        since = st.index[st.index > chg.index[-1]][0] if len(chg) else st.index[0]
+        regime = dict(idx=label, on=cur, date=bc.index[-1].strftime("%Y-%m-%d"),
+                      close=round(float(bc.iloc[-1]), 1), ma=round(float(ma.iloc[-1]), 1),
+                      dev=round(float(pct(bc.iloc[-1], ma.iloc[-1])), 2),
+                      days=int((st.index >= since).sum()), since=since.strftime("%Y-%m-%d"))
+        break
     breadth = dict(
         n=len(t), above200=int(t.above200.sum()), tt=int((t.tt8 == 8).sum()),
         nh=int(t["nh52"].sum()), nl=int(t["nl52"].sum()),
     )
     payload = dict(
-        meta={**meta, "bench": bl, "breadth": breadth},
+        meta={**meta, "bench": bl, "breadth": breadth, "regime": regime},
         lists=list(f7_lists) + [dict(id=lid, title=title, desc=desc, rows=[row_json(r) for r in sub.itertuples()])
                                 for lid, title, desc, sub in lists],
         charts=charts,
@@ -439,6 +456,9 @@ HTML = r"""<!DOCTYPE html>
 header{padding:16px 20px 8px}h1{font-size:20px;margin:0 0 4px}.sub{color:var(--mute);font-size:12px}
 .warnbar{margin:8px 20px 0;padding:8px 12px;border-radius:8px;background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;font-size:13px}
 .kpis{display:flex;gap:10px;flex-wrap:wrap;padding:8px 20px}
+.regime{margin:6px 20px 2px;padding:10px 14px;border-radius:10px;font-size:13px;line-height:1.6;border:1px solid}
+.regime b{font-size:15px}.regime.on{background:#ecfdf5;border-color:#86efac;color:#14532d}.regime.off{background:#fef2f2;border-color:#fca5a5;color:#7f1d1d}
+@media(max-width:1000px){.regime{margin:6px 10px 2px}}
 .kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;min-width:120px}
 .kpi b{display:block;font-size:18px}.kpi span{color:var(--mute);font-size:11px}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;padding:8px 20px;position:sticky;top:0;background:var(--bg);z-index:5}
@@ -476,6 +496,7 @@ tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;mi
 <header><h1>SEPAダッシュボード（日経225＋F7）</h1>
 <div class="sub" id="sub"></div></header>
 <div id="warn"></div>
+<div class="regime" id="regime"></div>
 <div class="kpis" id="kpis"></div>
 <div class="tabs" id="tabs"></div>
 <main>
@@ -508,6 +529,11 @@ function head(){const m=D.meta,b=m.breadth;
  if(m.intraday)$("warn").innerHTML='<div class="warnbar">⚠️ 取引時間中に作ったから、今日の値段はまだ確定してないよ。15:30以降にもう一度動かすのがおすすめ！</div>';
  const sg=v=>v>0?"+":"";
  const k=[...m.bench.flatMap(x=>[[`${fmt(x.last)}`,`${x.label}（前日比 ${sg(x.ret1d)}${fmt(x.ret1d,2)}%）`],[`${sg(x.d50)}${fmt(x.d50)}% / ${sg(x.d200)}${fmt(x.d200)}%`,`${x.label}の50日線 / 200日線から`]]),[`${b.tt}`,"テンプレ合格の銘柄数"],[`${Math.round(b.above200/b.n*100)}%`,"200日線より上の銘柄の割合"],[`${b.nh} / ${b.nl}`,"52週高値 / 安値 の銘柄数"]];
+ const R=m.regime;
+ if(R){const md=d=>d.slice(5).replace("-","/");$("regime").className="regime "+(R.on?"on":"off");
+  $("regime").innerHTML=R.on?`<b>🟢 今日の地合い：新規買いOK</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${sg(R.dev)}${fmt(R.dev,2)}%</b> 上（${md(R.since)}から${R.days}営業日連続）。次の営業日の寄りで、新しく買ってもいい日だよ`
+  :`<b>🔴 今日の地合い：新規買いはお休み</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${fmt(R.dev,2)}%</b> 下（${md(R.since)}から${R.days}営業日連続）。新しくは買わない日。持ってる株は損切り・決済のルールどおりでOK`;}
+ else $("regime").style.display="none";
  if(m.f7)k.unshift([`${m.f7.today}件 / ${m.f7.open}件`,"F7 今日の候補 / 保有中(ペーパー)"]);
  $("kpis").innerHTML=k.map(([a,s])=>`<div class="kpi"><b>${a}</b><span>${s}</span></div>`).join("");}
 function tabs(){$("tabs").innerHTML=D.lists.map(l=>`<div class="tab ${l.kind||""} ${l.id==cur?"on":""}" data-id="${l.id}">${l.title}<span class="n">${cnt(l)}</span></div>`).join("")+`<div class="search"><input id="q" placeholder="コード・銘柄名で検索"></div>`;
