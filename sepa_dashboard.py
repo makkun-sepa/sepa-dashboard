@@ -7,6 +7,11 @@ SEPAデイリーダッシュボード（日経225）
   python3 sepa_dashboard.py              # → sepa_dashboard.html を作ってブラウザで開く
   python3 sepa_dashboard.py --no-open    # 開かない（自動実行用）
 
+データの取得元:
+  環境変数 JQUANTS_API_KEY があれば J-Quants API V2（JPX公式・調整後株価）を使う。
+  なければ yfinance（Yahoo Finance）を使う。
+  ※APIキーはファイルに書かず、環境変数（GitHubならSecrets）で渡すこと。
+
 リスト（タブ）:
   1. 今日のブレイク        テンプレ7〜8/8 ＋ 60日ぶりの終値高値 ＋ 出来高1.4倍以上
   2. ピボット接近          テンプレ8/8 ＆ 直近の戻り高値まで0〜5%（買いの準備）
@@ -79,6 +84,90 @@ def fetch_all(tickers: list[str], csv_dir: str | None) -> dict[str, pd.DataFrame
             if d is not None:
                 out[tk] = d
     return out
+
+
+JQ_BASE = "https://api.jquants.com/v2"
+
+
+def _jq_get(path: str, params: dict, key: str) -> list[dict]:
+    """J-Quants V2 を呼ぶ（pagination_key をたどって全件取得、429はリトライ）。"""
+    import time
+    import requests
+    rows, params = [], dict(params)
+    while True:
+        for attempt in range(5):
+            r = requests.get(f"{JQ_BASE}{path}", params=params,
+                             headers={"x-api-key": key}, timeout=30)
+            if r.status_code == 429:          # 呼びすぎ → 少し待って再挑戦
+                time.sleep(10 * (attempt + 1))
+                continue
+            r.raise_for_status()
+            break
+        else:
+            raise RuntimeError(f"J-Quants: 429が続いた ({path})")
+        j = r.json()
+        rows += j.get("data", [])
+        if not j.get("pagination_key"):
+            return rows
+        params["pagination_key"] = j["pagination_key"]
+
+
+def fetch_jquants(codes: list[str], key: str, days: int = 760) -> dict[str, pd.DataFrame]:
+    """銘柄ごとに約2年分の調整後OHLCVを取る（Standardプランは毎分120回まで→0.55秒間隔）。"""
+    import time
+    frm = (dt.date.today() - dt.timedelta(days=days)).strftime("%Y%m%d")
+    out: dict[str, pd.DataFrame] = {}
+    print(f"J-Quantsから株価を取得中…（{len(codes)}銘柄、2〜3分かかるよ）", file=sys.stderr)
+    for i, code in enumerate(codes):
+        try:
+            rows = _jq_get("/equities/bars/daily", {"code": code, "from": frm}, key)
+        except Exception as e:  # noqa: BLE001
+            print(f"[skip] {code}: {e}", file=sys.stderr)
+            rows = []
+        if rows:
+            df = pd.DataFrame(rows)
+            df = df.rename(columns={"AdjO": "Open", "AdjH": "High", "AdjL": "Low",
+                                    "AdjC": "Close", "AdjVo": "Volume"})
+            df.index = pd.to_datetime(df["Date"])
+            df = df[["Open", "High", "Low", "Close", "Volume"]].apply(pd.to_numeric, errors="coerce")
+            d = _split(df.sort_index(), f"{code}.T")
+            if d is not None:
+                out[f"{code}.T"] = d
+        if (i + 1) % 50 == 0:
+            print(f"  …{i + 1}/{len(codes)}", file=sys.stderr)
+        time.sleep(0.55)
+    return out
+
+
+def fetch_topix(key: str, days: int = 760) -> pd.DataFrame | None:
+    frm = (dt.date.today() - dt.timedelta(days=days)).strftime("%Y%m%d")
+    try:
+        rows = _jq_get("/indices/bars/daily/topix", {"from": frm}, key)
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] TOPIXが取れなかった: {e}", file=sys.stderr)
+        return None
+    df = pd.DataFrame(rows)
+    if df.empty:
+        return None
+    df.index = pd.to_datetime(df["Date"])
+    df = df.rename(columns={"O": "Open", "H": "High", "L": "Low", "C": "Close"})
+    return df[["Open", "High", "Low", "Close"]].apply(pd.to_numeric, errors="coerce") \
+        .dropna(subset=["Close"]).sort_index()
+
+
+def fetch_n225_yf() -> pd.DataFrame | None:
+    """日経平均はJ-Quantsにないので、yfinanceで取れたら使う（取れなくても止めない）。"""
+    try:
+        import yfinance as yf
+        df = yf.download(BENCH, period="2y", auto_adjust=True, progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.rename(columns=str.title).dropna(subset=["Close"])
+        df.index = pd.to_datetime(df.index).tz_localize(None)
+        return df if len(df) > 210 else None
+    except Exception as e:  # noqa: BLE001
+        print(f"[warn] 日経平均（yfinance）が取れなかった: {e}", file=sys.stderr)
+        return None
 
 
 # ------------------------------------------------------------------ 指標
@@ -273,17 +362,22 @@ def save_history(t: pd.DataFrame, lists, hist_dir: str, today: str):
 
 
 # ------------------------------------------------------------------ HTML
-def render(t, lists, charts, bench_df, meta) -> str:
-    bc = bench_df["Close"]
-    nk = dict(last=round(float(bc.iloc[-1]), 1), ret1d=round(float(pct(bc.iloc[-1], bc.iloc[-2])), 2),
-              d50=round(float(pct(bc.iloc[-1], bc.rolling(50).mean().iloc[-1])), 1),
-              d200=round(float(pct(bc.iloc[-1], bc.rolling(200).mean().iloc[-1])), 1))
+def render(t, lists, charts, benches, meta) -> str:
+    bl = []
+    for label, bdf in benches.items():
+        if bdf is None or len(bdf) < 200:
+            continue
+        bc = bdf["Close"]
+        bl.append(dict(label=label, last=round(float(bc.iloc[-1]), 1),
+                       ret1d=round(float(pct(bc.iloc[-1], bc.iloc[-2])), 2),
+                       d50=round(float(pct(bc.iloc[-1], bc.rolling(50).mean().iloc[-1])), 1),
+                       d200=round(float(pct(bc.iloc[-1], bc.rolling(200).mean().iloc[-1])), 1)))
     breadth = dict(
         n=len(t), above200=int(t.above200.sum()), tt=int((t.tt8 == 8).sum()),
         nh=int(t["nh52"].sum()), nl=int(t["nl52"].sum()),
     )
     payload = dict(
-        meta={**meta, "nk": nk, "breadth": breadth},
+        meta={**meta, "bench": bl, "breadth": breadth},
         lists=[dict(id=lid, title=title, desc=desc, rows=[row_json(r) for r in sub.itertuples()])
                for lid, title, desc, sub in lists],
         charts=charts,
@@ -351,10 +445,11 @@ let cur=(D.lists.find(l=>l.rows.length)||D.lists[0]).id,sortK=null,sortA=false,s
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null||Number.isNaN(v)?"–":Number(v).toLocaleString("ja-JP",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=v=>v==null?"":v>0?"pos":v<0?"neg":"";
-function head(){const m=D.meta,b=m.breadth,nk=m.nk;
- $("sub").textContent=`データ日付 ${m.date} ／ 作成 ${m.generated} ／ ${b.n}銘柄`+(m.prev?` ／ 「NEW」は ${m.prev} との比較`:"");
+function head(){const m=D.meta,b=m.breadth;
+ $("sub").textContent=`データ日付 ${m.date} ／ 作成 ${m.generated} ／ ${b.n}銘柄 ／ データ: ${m.source}`+(m.prev?` ／ 「NEW」は ${m.prev} との比較`:"");
  if(m.intraday)$("warn").innerHTML='<div class="warnbar">⚠️ 取引時間中に作ったから、今日の値段はまだ確定してないよ。15:30以降にもう一度動かすのがおすすめ！</div>';
- const k=[[`${fmt(nk.last)}`,`日経平均（前日比 ${nk.ret1d>0?"+":""}${fmt(nk.ret1d,2)}%）`],[`${nk.d50>0?"+":""}${fmt(nk.d50)}% / ${nk.d200>0?"+":""}${fmt(nk.d200)}%`,"日経の50日線 / 200日線から"],[`${b.tt}`,"テンプレ合格の銘柄数"],[`${Math.round(b.above200/b.n*100)}%`,"200日線より上の銘柄の割合"],[`${b.nh} / ${b.nl}`,"52週高値 / 安値 の銘柄数"]];
+ const sg=v=>v>0?"+":"";
+ const k=[...m.bench.flatMap(x=>[[`${fmt(x.last)}`,`${x.label}（前日比 ${sg(x.ret1d)}${fmt(x.ret1d,2)}%）`],[`${sg(x.d50)}${fmt(x.d50)}% / ${sg(x.d200)}${fmt(x.d200)}%`,`${x.label}の50日線 / 200日線から`]]),[`${b.tt}`,"テンプレ合格の銘柄数"],[`${Math.round(b.above200/b.n*100)}%`,"200日線より上の銘柄の割合"],[`${b.nh} / ${b.nl}`,"52週高値 / 安値 の銘柄数"]];
  $("kpis").innerHTML=k.map(([a,s])=>`<div class="kpi"><b>${a}</b><span>${s}</span></div>`).join("");}
 function tabs(){$("tabs").innerHTML=D.lists.map(l=>`<div class="tab ${l.id==cur?"on":""}" data-id="${l.id}">${l.title}<span class="n">${l.rows.length}</span></div>`).join("")+`<div class="search"><input id="q" placeholder="コード・銘柄名で検索"></div>`;
  document.querySelectorAll(".tab").forEach(e=>e.onclick=()=>{cur=e.dataset.id;sortK=null;tabs();table();});
@@ -427,16 +522,25 @@ def main():
 
     universe = load_universe(args.universe)
     tickers = [f"{c}.T" for c, _ in universe]
-    data = fetch_all(tickers + [BENCH], args.csv_dir)
-    bench = data.pop(BENCH, None)
-    if bench is None:
-        sys.exit("日経平均のデータが取れなかったよ。ネット接続を確認してね。")
+    key = os.environ.get("JQUANTS_API_KEY", "").strip()
+    benches: dict[str, pd.DataFrame | None] = {}
+    if key and not args.csv_dir:
+        source = "J-Quants"
+        data = fetch_jquants([c for c, _ in universe], key)
+        benches["日経平均"] = fetch_n225_yf()
+        benches["TOPIX"] = fetch_topix(key)
+    else:
+        source = "テスト用CSV" if args.csv_dir else "yfinance"
+        data = fetch_all(tickers + [BENCH], args.csv_dir)
+        benches["日経平均"] = data.pop(BENCH, None)
+    if not data:
+        sys.exit("株価が1銘柄も取れなかったよ。APIキーやネット接続を確認してね。")
     missing = [t for t in tickers if t not in data]
     print(f"取得できた銘柄: {len(data)} / {len(tickers)}", file=sys.stderr)
     if missing:
         print(f"取れなかった銘柄: {' '.join(missing)}", file=sys.stderr)
 
-    t, charts = build(universe, data, bench)
+    t, charts = build(universe, data, None)
     data_date = max(df.index[-1] for df in data.values()).date()
     today = data_date.isoformat()
     now = dt.datetime.now(dt.timezone(dt.timedelta(hours=9)))
@@ -447,8 +551,9 @@ def main():
     if not intraday:
         save_history(t, lists, hist_dir, today)
 
-    meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday)
-    html = render(t, lists, charts, bench, meta)
+    meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday,
+                source=source)
+    html = render(t, lists, charts, benches, meta)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
