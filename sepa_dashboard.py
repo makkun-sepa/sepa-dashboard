@@ -362,8 +362,50 @@ def save_history(t: pd.DataFrame, lists, hist_dir: str, today: str):
     h.to_csv(os.path.join(hist_dir, f"{today}.csv"), index=False, encoding="utf-8-sig")
 
 
+# ------------------------------------------------------------------ F7
+F7_CAND_COLS = [["kb", "区分", "l"], ["code", "コード", "l"], ["name", "銘柄", "l"], ["sd", "シグナル日", "l"],
+                ["last", "終値", "", 1], ["vr", "出来高倍", "", 2], ["rsp", "RS順位%", "", 0], ["rev", "上方修正%", "", 1, 1],
+                ["rd", "修正日", "l"], ["rdays", "修正から日数", "", 0], ["sdays", "売残(出来高日数)", "", 2],
+                ["chg", "買残4週変化%", "", 1, 1], ["memo", "メモ", "l"]]
+F7_WATCH_COLS = [["code", "コード", "l"], ["name", "銘柄", "l"], ["sec", "業種", "l"], ["last", "終値", "", 1],
+                 ["bk", "ブレイク水準", "", 1], ["dist", "高値まで%", "", 2], ["rev", "上方修正%", "", 1, 1],
+                 ["rd", "修正日", "l"], ["rdays", "修正から日数", "", 0], ["mok", "信用", "l"], ["memo", "メモ", "l"]]
+F7_TRACK_COLS = [["sd", "シグナル日", "l"], ["code", "コード", "l"], ["name", "銘柄", "l"], ["rev", "上方修正%", "", 1, 1],
+                 ["st", "状態", "l"], ["buy", "買値(翌日寄り)", "", 1], ["now", "現在値/決済値", "", 1],
+                 ["pl", "損益%", "", 2, 1], ["days", "経過日数", "", 0], ["ed", "決済日", "l"]]
+
+
+def load_f7(path: str, data_date: str):
+    """f7_build.py が作った JSON を読んで、タブ3つ（候補・監視・記録）とチャートを返す"""
+    if not path or not os.path.exists(path):
+        return [dict(id="f7", title="⭐ F7候補", kind="f7", n=0, rows=[], cols=F7_CAND_COLS,
+                     desc="今日はF7の計算ができなかったよ（GitHubの「Actions」でF7のステップのログを見てね）。")], {}, None
+    with open(path, encoding="utf-8") as f:
+        F = json.load(f)
+    stale = "" if F["date"] == data_date else f"【注意】F7のデータ日付は {F['date']}（ダッシュボードは {data_date}）。"
+    demo = "【デモデータ：中身に意味はありません】" if F.get("demo") else ""
+    r = F["rules"]
+    lists = [
+        dict(id="f7", title="⭐ F7候補", kind="f7", n=F["n_today"] + F["n_recent"], rows=F["candidates"], cols=F7_CAND_COLS,
+             desc=demo + stale + f"上方修正から7日以内に、トレンドテンプレート＋RS70以上（全銘柄の上位30%）＋50日高値を出来高1.5倍以上でブレイク、"
+             f"かつ信用残の危険サインなし。対象は東証の売買代金5億円以上の全銘柄（{F['n_universe']}銘柄）。"
+             "★今日＝今日の引けでシグナル→翌営業日の寄りで買う想定／★直近＝直近5営業日の見逃し確認用／"
+             "△＝信用残の危険サインで除外／参考＝SEPAブレイクだけど上方修正7日以内ではない。"
+             "チャートのオレンジ点線＝ブレイク水準（50日高値）、縦の点線＝シグナル日。"),
+        dict(id="f7w", title="👀 F7監視", kind="f7", n=len(F["watch"]), rows=F["watch"], cols=F7_WATCH_COLS,
+             desc=demo + stale + "上方修正7日以内＋テンプレ合格＋RS70以上で、50日高値まであと5%以内（まだブレイクしてない）。"
+             "出来高1.5倍以上で高値を抜けたらF7候補になるよ。修正から8日目になるとリストから外れるよ。"),
+        dict(id="f7p", title="📒 F7記録", kind="f7", n=len(F["track"]), rows=F["track"], cols=F7_TRACK_COLS,
+             desc=demo + f"ペーパートレード：{F['summary']} ／ ルール：シグナルの翌営業日の寄りで買い、−{r['stop']:.0%}で損切り、"
+             f"最大{r['max_hold']}日で引け決済（コスト往復{r['cost']:.1%}）。F7が出たら自動で記録されるよ。"
+             "チャートの緑の点線＝買値、赤の点線＝損切りライン。"),
+    ]
+    kpi = dict(today=F["n_today"], open=F["n_open"], summary=F["summary"])
+    return lists, F.get("charts", {}), kpi
+
+
 # ------------------------------------------------------------------ HTML
-def render(t, lists, charts, benches, meta) -> str:
+def render(t, lists, charts, benches, meta, f7_lists=()) -> str:
     bl = []
     for label, bdf in benches.items():
         if bdf is None or len(bdf) < 200:
@@ -379,8 +421,8 @@ def render(t, lists, charts, benches, meta) -> str:
     )
     payload = dict(
         meta={**meta, "bench": bl, "breadth": breadth},
-        lists=[dict(id=lid, title=title, desc=desc, rows=[row_json(r) for r in sub.itertuples()])
-               for lid, title, desc, sub in lists],
+        lists=list(f7_lists) + [dict(id=lid, title=title, desc=desc, rows=[row_json(r) for r in sub.itertuples()])
+                                for lid, title, desc, sub in lists],
         charts=charts,
     )
     js = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -413,6 +455,8 @@ th{position:sticky;top:0;background:#fafafa;cursor:pointer;font-size:12px;color:
 td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e8efff}
 .pos{color:var(--up)}.neg{color:var(--dn)}.badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:999px;background:#fde68a;color:#7c2d12;margin-left:4px}
 .empty{color:var(--mute);padding:20px;text-align:center}
+.tab.f7{border-color:#f59e0b}.tab.f7.on{background:#b45309;border-color:#b45309}
+tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;min-width:180px;font-size:12px;color:var(--mute)}
 #chartbox{position:sticky;top:52px;align-self:start}
 #ctitle{font-weight:700;font-size:16px}#cinfo{color:var(--mute);font-size:12px;margin:2px 0 6px}
 .rng{float:right}.rng button{border:1px solid var(--line);background:#fff;border-radius:6px;padding:3px 8px;cursor:pointer;font-size:12px}
@@ -423,7 +467,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 .ttgrid{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:12px;margin-top:8px}
 .search{margin-left:auto}.search input{border:1px solid var(--line);border-radius:999px;padding:6px 12px;width:180px}
 </style></head><body>
-<header><h1>SEPAダッシュボード（日経225）</h1>
+<header><h1>SEPAダッシュボード（日経225＋F7）</h1>
 <div class="sub" id="sub"></div></header>
 <div id="warn"></div>
 <div class="kpis" id="kpis"></div>
@@ -445,10 +489,11 @@ let maOn={m10:true,m25:true,m50:true,m150:false,m200:true};
 try{const sv=JSON.parse(localStorage.getItem("sepa_ma")||"null");if(sv)maOn={...maOn,...sv}}catch(e){}
 function legend(){$("legend").innerHTML=MAS.map(m=>`<span data-k="${m.k}" class="${maOn[m.k]?"":"off"}"><i style="background:${m.c};${m.d.length?`height:0;border-top:2px dashed ${m.c}`:""}"></i>${m.n}</span>`).join("")+
  '<span style="cursor:default"><i style="height:0;border-top:2px dashed #16a34a"></i>ピボット</span><span style="cursor:default"><i style="height:0;border-top:2px dotted #9ca3af"></i>52週高値</span><span style="cursor:default;margin-left:8px">（線の名前をタップで表示／非表示）</span>';
- document.querySelectorAll("#legend span[data-k]").forEach(e=>e.onclick=()=>{maOn[e.dataset.k]=!maOn[e.dataset.k];try{localStorage.setItem("sepa_ma",JSON.stringify(maOn))}catch(_){}legend();if(selCode)draw(D.charts[selCode])});}
+ document.querySelectorAll("#legend span[data-k]").forEach(e=>e.onclick=()=>{maOn[e.dataset.k]=!maOn[e.dataset.k];try{localStorage.setItem("sepa_ma",JSON.stringify(maOn))}catch(_){}legend();if(selCode&&D.charts[selCode])draw(D.charts[selCode])});}
 const TTL=["株価>150日線&200日線","150日線>200日線","200日線が上向き(1か月)","50日線>150日線&200日線","株価>50日線","52週安値から+30%以上","52週高値から−25%以内","RSレーティング70以上"];
 const COLS=[["code","コード","l"],["name","銘柄","l"],["last","終値"],["ret1d","前日比%"],["rs","RS"],["tt","テンプレ"],["dd","高値から%"],["dev25","25日乖離%"],["d200","200日線から%"],["pivd","ピボットまで%"],["vol","出来高倍"],["cons","ベース内の押し目%","l"]];
-let cur=(D.lists.find(l=>l.rows.length)||D.lists[0]).id,sortK=null,sortA=false,selCode=null,span=260;
+const cnt=l=>l.n??l.rows.length;
+let cur=(D.lists.find(l=>cnt(l)>0)||D.lists.find(l=>l.rows.length)||D.lists[0]).id,sortK=null,sortA=false,selCode=null,span=260,curRows=[],X={lines:[],mark:null};
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null||Number.isNaN(v)?"–":Number(v).toLocaleString("ja-JP",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=v=>v==null?"":v>0?"pos":v<0?"neg":"";
@@ -457,13 +502,16 @@ function head(){const m=D.meta,b=m.breadth;
  if(m.intraday)$("warn").innerHTML='<div class="warnbar">⚠️ 取引時間中に作ったから、今日の値段はまだ確定してないよ。15:30以降にもう一度動かすのがおすすめ！</div>';
  const sg=v=>v>0?"+":"";
  const k=[...m.bench.flatMap(x=>[[`${fmt(x.last)}`,`${x.label}（前日比 ${sg(x.ret1d)}${fmt(x.ret1d,2)}%）`],[`${sg(x.d50)}${fmt(x.d50)}% / ${sg(x.d200)}${fmt(x.d200)}%`,`${x.label}の50日線 / 200日線から`]]),[`${b.tt}`,"テンプレ合格の銘柄数"],[`${Math.round(b.above200/b.n*100)}%`,"200日線より上の銘柄の割合"],[`${b.nh} / ${b.nl}`,"52週高値 / 安値 の銘柄数"]];
+ if(m.f7)k.unshift([`${m.f7.today}件 / ${m.f7.open}件`,"F7 今日の候補 / 保有中(ペーパー)"]);
  $("kpis").innerHTML=k.map(([a,s])=>`<div class="kpi"><b>${a}</b><span>${s}</span></div>`).join("");}
-function tabs(){$("tabs").innerHTML=D.lists.map(l=>`<div class="tab ${l.id==cur?"on":""}" data-id="${l.id}">${l.title}<span class="n">${l.rows.length}</span></div>`).join("")+`<div class="search"><input id="q" placeholder="コード・銘柄名で検索"></div>`;
+function tabs(){$("tabs").innerHTML=D.lists.map(l=>`<div class="tab ${l.kind||""} ${l.id==cur?"on":""}" data-id="${l.id}">${l.title}<span class="n">${cnt(l)}</span></div>`).join("")+`<div class="search"><input id="q" placeholder="コード・銘柄名で検索"></div>`;
  document.querySelectorAll(".tab").forEach(e=>e.onclick=()=>{cur=e.dataset.id;sortK=null;tabs();table();});
  $("q").oninput=e=>table(e.target.value.trim());}
-function table(q=""){const L=D.lists.find(l=>l.id==cur);$("desc").textContent=L.desc;
- let rows=L.rows;if(q){const all=D.lists.find(l=>l.id=="all").rows;rows=all.filter(r=>r.code.includes(q)||r.name.includes(q));}
+function table(q=""){let L=D.lists.find(l=>l.id==cur);$("desc").textContent=L.desc;
+ let rows=L.rows;if(q){L=D.lists.find(l=>l.id=="all");rows=L.rows.filter(r=>r.code.includes(q)||r.name.includes(q));}
  if(sortK){rows=[...rows].sort((a,b)=>{let x=a[sortK],y=b[sortK];if(Array.isArray(x)){x=x.length;y=y.length}if(x==null)return 1;if(y==null)return -1;return (x>y?1:x<y?-1:0)*(sortA?1:-1)})}
+ curRows=rows;
+ if(L.cols)return ftable(L,rows,q);
  if(!rows.length){$("tbl").innerHTML=`<tr><td class="empty">今日は該当なし</td></tr>`;return;}
  $("tbl").innerHTML="<thead><tr>"+COLS.map(([k,n,c])=>`<th class="${c||""}" data-k="${k}">${n}${sortK==k?(sortA?" ▲":" ▼"):""}</th>`).join("")+"</tr></thead><tbody>"+
  rows.map(r=>`<tr data-c="${r.code}" class="${r.code==selCode?"sel":""}">`+COLS.map(([k,,c])=>{let v=r[k],cls=c||"";
@@ -475,9 +523,40 @@ function table(q=""){const L=D.lists.find(l=>l.id==cur);$("desc").textContent=L.
   return `<td class="${cls}">${v}</td>`}).join("")+"</tr>").join("")+"</tbody>";
  document.querySelectorAll("#tbl th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortA=sortK==k?!sortA:false;sortK=k;table($("q").value.trim())});
  document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>{selCode=tr.dataset.c;document.querySelectorAll("#tbl tr.sel").forEach(x=>x.classList.remove("sel"));tr.classList.add("sel");show(selCode)});
- if(!selCode||!rows.find(r=>r.code==selCode)){selCode=rows[0].code;show(selCode);document.querySelector("#tbl tbody tr")?.classList.add("sel");}}
+ if(!selCode||!rows.find(r=>r.code==selCode))selCode=rows[0].code;
+ document.querySelector(`#tbl tbody tr[data-c="${selCode}"]`)?.classList.add("sel");show(selCode);}
+function ftable(L,rows,q){
+ if(!rows.length){$("tbl").innerHTML=`<tr><td class="empty">今日は該当なし</td></tr>`;X={lines:[],mark:null};return;}
+ $("tbl").innerHTML="<thead><tr>"+L.cols.map(([k,n,c])=>`<th class="${c||""}" data-k="${k}">${n}${sortK==k?(sortA?" ▲":" ▼"):""}</th>`).join("")+"</tr></thead><tbody>"+
+ rows.map(r=>`<tr data-c="${r.code}" data-s="${r.sd||""}" class="${(r.kb||"").startsWith("★")?"hot":""} ${r.code==selCode?"sel":""}">`+L.cols.map(([k,,c,dg,sg])=>{let v=r[k],cls=(c||"")+(k=="memo"?" memo":k=="kb"?" kb":"");
+  if(typeof v=="number"){if(sg)cls+=" "+sgn(v);v=(sg&&v>0?"+":"")+fmt(v,dg??1)}else if(v==null||v==="")v="–";
+  if(k=="name"&&!D.charts[r.code])v+=' <span style="color:#9ca3af">(チャートなし)</span>';
+  return `<td class="${cls}">${v}</td>`}).join("")+"</tr>").join("")+"</tbody>";
+ document.querySelectorAll("#tbl th").forEach(th=>th.onclick=()=>{const k=th.dataset.k;sortA=sortK==k?!sortA:false;sortK=k;table($("q").value.trim())});
+ const pick=tr=>{selCode=tr.dataset.c;document.querySelectorAll("#tbl tr.sel").forEach(x=>x.classList.remove("sel"));tr.classList.add("sel");show(selCode,rows.find(r=>r.code==tr.dataset.c&&(r.sd||"")==tr.dataset.s))};
+ document.querySelectorAll("#tbl tbody tr").forEach(tr=>tr.onclick=()=>pick(tr));
+ const first=[...document.querySelectorAll("#tbl tbody tr")].find(tr=>tr.dataset.c==selCode)||document.querySelector("#tbl tbody tr");pick(first);}
 function rowOf(code){return D.lists.find(l=>l.id=="all").rows.find(r=>r.code==code)}
-function show(code){const r=rowOf(code),C=D.charts[code];if(!C)return;
+function showF7(code,f){const C=D.charts[code],a=rowOf(code),L=D.lists.find(l=>l.id==cur);
+ const pl=f.pl!=null?` <span class="${sgn(f.pl)}" style="font-size:13px">${f.pl>0?"+":""}${fmt(f.pl,2)}%</span>`:"";
+ $("ctitle").innerHTML=`${code} ${f.name}${f.last!=null?` <span style="font-size:13px">${fmt(f.last)}</span>`:""}${pl}`;
+ const it=[];
+ if(f.kb)it.push(`区分 ${f.kb}`);if(f.sd)it.push(`シグナル日 ${f.sd}`);if(f.st)it.push(`状態 ${f.st}`);
+ if(f.buy!=null)it.push(`買値 ${fmt(f.buy)}`);if(f.now!=null)it.push(`${f.ed?"決済値":"現在値"} ${fmt(f.now)}`);if(f.ed)it.push(`決済日 ${f.ed}`);
+ if(f.bk!=null)it.push(`ブレイク水準(50日高値) ${fmt(f.bk)}`+(f.dist!=null?`（あと${fmt(f.dist,2)}%）`:""));
+ if(f.rev!=null)it.push(`上方修正 ${f.rev>0?"+":""}${fmt(f.rev)}%`+(f.rd?`（${f.rd}${f.rdays!=null?`・${f.rdays}日前`:""}）`:""));
+ if(f.vr!=null)it.push(`出来高 50日平均の${fmt(f.vr,2)}倍`);if(f.rsp!=null)it.push(`RS 全銘柄の上位${Math.max(1,100-f.rsp)}%`);
+ if(f.sdays!=null||f.chg!=null)it.push(`信用売残 出来高${fmt(f.sdays,2)}日分 ／ 買残4週 ${f.chg>0?"+":""}${fmt(f.chg)}%`);if(f.mok)it.push(`信用 ${f.mok}`);
+ if(f.sec)it.push(`業種 ${f.sec}`);if(f.memo)it.push(`メモ ${f.memo}`);
+ $("cinfo").textContent=a?`日経225銘柄 ／ RS(225内) ${a.rs} ／ テンプレ ${a.tt}/8`:"日経225以外の銘柄（チャートはF7のデータから）";
+ $("ttgrid").innerHTML=it.map(s=>`<div>${s}</div>`).join("")+(a?a.ttd.map((ok,i)=>`<div>${ok?"✅":"❌"} ${TTL[i]}</div>`).join(""):"");
+ X={lines:[],mark:f.sd||null};
+ if(f.bk!=null)X.lines.push([f.bk,"#f59e0b",[5,3],"ブレイク水準 "]);
+ if(f.buy!=null){X.lines.push([f.buy,"#16a34a",[2,2],"買値 "]);if(!f.ed||f.st=="損切り")X.lines.push([f.buy*(1-0.08),"#dc2626",[2,2],"損切り "])}
+ if(!C){const cv=$("c1"),g=cv.getContext("2d");g.clearRect(0,0,cv.width,cv.height);$("c2").getContext("2d").clearRect(0,0,cv.width,cv.height);return}
+ draw(C);}
+function show(code,f){if(f&&D.lists.find(l=>l.id==cur)?.cols)return showF7(code,f);X={lines:[],mark:null};
+ const r=rowOf(code),C=D.charts[code];if(!C||!r)return;
  $("ctitle").innerHTML=`${code} ${r.name} <span class="${sgn(r.ret1d)}" style="font-size:13px">${fmt(r.last)}（${r.ret1d>0?"+":""}${fmt(r.ret1d)}%）</span>`;
  $("cinfo").textContent=`RS ${r.rs} ／ テンプレ ${r.tt}/8 ／ 高値から ${fmt(r.dd)}% ／ ピボット ${fmt(r.piv)}（${r.pivs=="ベース内"?"あと"+fmt(r.pivd)+"%":r.pivs}） ／ 出来高 今日${fmt(r.vol,2)}倍・10日${fmt(r.vol10,2)}倍`;
  $("ttgrid").innerHTML=r.ttd.map((ok,i)=>`<div>${ok?"✅":"❌"} ${TTL[i]}</div>`).join("");draw(C);}
@@ -486,14 +565,16 @@ function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelR
  const g=cv.getContext("2d"),n0=Math.max(0,C.c.length-span),idx=[...Array(C.c.length-n0).keys()].map(i=>i+n0),n=idx.length;
  const L=8,R=58,T=8,PH=H*0.74,VT=PH+18,VH=H-VT-18,w=(W-L-R)/n;
  let lo=Infinity,hi=-Infinity;idx.forEach(i=>{lo=Math.min(lo,C.l[i]??Infinity);hi=Math.max(hi,C.h[i]??-Infinity);MAS.filter(m=>maOn[m.k]&&C[m.k]).map(m=>C[m.k][i]).forEach(m=>{if(m!=null){lo=Math.min(lo,m);hi=Math.max(hi,m)}})});
- [C.piv].forEach(p=>{if(p<hi*1.15&&p>lo*0.85){lo=Math.min(lo,p);hi=Math.max(hi,p)}});const pad=(hi-lo)*0.05;lo-=pad;hi+=pad;
+ [C.piv,...X.lines.map(z=>z[0])].forEach(p=>{if(p!=null&&p<hi*1.15&&p>lo*0.85){lo=Math.min(lo,p);hi=Math.max(hi,p)}});const pad=(hi-lo)*0.05;lo-=pad;hi+=pad;
  const y=p=>T+(hi-p)/(hi-lo)*(PH-T),x=k=>L+(k+0.5)*w;
  g.clearRect(0,0,W,H);g.font="11px -apple-system,sans-serif";g.fillStyle="#6b7280";g.strokeStyle="#eef0f3";g.lineWidth=1;
  for(let s=0;s<=5;s++){const p=lo+(hi-lo)*s/5,yy=y(p);g.beginPath();g.moveTo(L,yy);g.lineTo(W-R,yy);g.stroke();g.fillText(Math.round(p).toLocaleString(),W-R+4,yy+4);}
  let pm="";idx.forEach((i,k)=>{const m=C.d[i].slice(0,7);if(m!=pm){if(pm){g.fillText(C.d[i].slice(2,7).replace("-","/"),x(k)-14,H-4);g.beginPath();g.moveTo(x(k),T);g.lineTo(x(k),H-16);g.stroke()}pm=m}});
  const line=(arr,col,dash,lw)=>{g.strokeStyle=col;g.lineWidth=lw||1.4;g.setLineDash(dash||[]);g.beginPath();let st=false;idx.forEach((i,k)=>{if(arr[i]==null)return;st?g.lineTo(x(k),y(arr[i])):g.moveTo(x(k),y(arr[i]));st=true});g.stroke();g.setLineDash([])};
  const hline=(p,col,dash,lab,right)=>{if(p<lo||p>hi)return;g.strokeStyle=col;g.setLineDash(dash);g.lineWidth=1.2;g.beginPath();g.moveTo(L,y(p));g.lineTo(W-R,y(p));g.stroke();g.setLineDash([]);g.fillStyle=col;const tw=g.measureText(lab).width;g.fillText(lab,right?W-R-tw-4:L+4,y(p)-4)};
- hline(C.hi52,"#9ca3af",[2,3],"52週高値 "+Math.round(C.hi52).toLocaleString(),true);hline(C.piv,"#16a34a",[6,4],"ピボット "+Math.round(C.piv).toLocaleString(),false);
+ if(C.hi52!=null)hline(C.hi52,"#9ca3af",[2,3],"52週高値 "+Math.round(C.hi52).toLocaleString(),true);if(C.piv!=null&&!X.lines.length)hline(C.piv,"#16a34a",[6,4],"ピボット "+Math.round(C.piv).toLocaleString(),false);
+ X.lines.forEach(([p,col,dash,lab],z)=>hline(p,col,dash,lab+Math.round(p).toLocaleString(),z%2==1));
+ if(X.mark){const k=idx.findIndex(i=>C.d[i]==X.mark);if(k>=0){g.strokeStyle="#b45309";g.setLineDash([3,3]);g.lineWidth=1;g.beginPath();g.moveTo(x(k),T);g.lineTo(x(k),H-16);g.stroke();g.setLineDash([]);g.fillStyle="#b45309";g.fillText("シグナル",Math.min(x(k)+3,W-R-44),T+12)}}
  idx.forEach((i,k)=>{if(C.o[i]==null)return;const up=C.c[i]>=C.o[i],col=up?"#16a34a":"#dc2626";g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
   g.beginPath();g.moveTo(x(k),y(C.h[i]));g.lineTo(x(k),y(C.l[i]));g.stroke();const bw=Math.max(1,w*0.7),yo=y(C.o[i]),yc=y(C.c[i]);
   if(up){g.fillStyle="#fff";g.fillRect(x(k)-bw/2,Math.min(yo,yc),bw,Math.max(1,Math.abs(yc-yo)));g.strokeRect(x(k)-bw/2,Math.min(yo,yc),bw,Math.max(1,Math.abs(yc-yo)))}
@@ -511,8 +592,8 @@ function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelR
  ov.onmouseleave=()=>{o.clearRect(0,0,W,H);tip.style.display="none"};
  const tch=e=>{const t=e.touches[0];if(!t)return;ov.onmousemove({clientX:t.clientX});e.preventDefault()};
  ov.ontouchstart=tch;ov.ontouchmove=tch;ov.ontouchend=()=>setTimeout(()=>{o.clearRect(0,0,W,H);tip.style.display="none"},1500);}
-document.querySelectorAll(".rng button").forEach(b=>b.onclick=()=>{span=+b.dataset.n;document.querySelectorAll(".rng button").forEach(x=>x.classList.toggle("on",x==b));if(selCode)draw(D.charts[selCode])});
-window.onresize=()=>{if(selCode)draw(D.charts[selCode])};
+document.querySelectorAll(".rng button").forEach(b=>b.onclick=()=>{span=+b.dataset.n;document.querySelectorAll(".rng button").forEach(x=>x.classList.toggle("on",x==b));if(selCode&&D.charts[selCode])draw(D.charts[selCode])});
+window.onresize=()=>{if(selCode&&D.charts[selCode])draw(D.charts[selCode])};
 legend();head();tabs();table();
 </script></body></html>"""
 
@@ -525,6 +606,8 @@ def main():
                     help="日付つきコピーの保存先（GitHub Pages なら docs/reports）")
     ap.add_argument("--no-open", action="store_true", help="作ったあとブラウザで開かない")
     ap.add_argument("--csv-dir", help="テスト用：yfinanceの代わりに <ticker>.csv を読む")
+    ap.add_argument("--f7", default=os.path.join(HERE, "f7", "f7_data.json"),
+                    help="f7_build.py が作ったJSON（なければF7タブは「計算できなかった」表示）")
     args = ap.parse_args()
 
     universe = load_universe(args.universe)
@@ -558,9 +641,12 @@ def main():
     if not intraday:
         save_history(t, lists, hist_dir, today)
 
+    f7_lists, f7_charts, f7_kpi = load_f7(args.f7, today)
+    for k, v in f7_charts.items():
+        charts.setdefault(k, v)  # 225銘柄はダッシュボードのチャート、それ以外はF7側のチャート
     meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday,
-                source=source)
-    html = render(t, lists, charts, benches, meta)
+                source=source, f7=f7_kpi)
+    html = render(t, lists, charts, benches, meta, f7_lists)
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
@@ -576,6 +662,8 @@ def main():
             continue
         names = "、".join(f"{r.name}({r.code})" for r in sub.head(8).itertuples())
         print(f"{title} {len(sub)}件  {names}{' …' if len(sub) > 8 else ''}")
+    for L in f7_lists:
+        print(f"{L['title']} {L['n']}件")
     print(f"\nダッシュボード: {args.out}")
     if intraday:
         print("※取引時間中のデータだから、履歴（history）には保存してないよ。15:30以降にもう一度動かしてね。")
