@@ -347,7 +347,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 const D=__DATA__;
 const TTL=["株価>150日線&200日線","150日線>200日線","200日線が上向き(1か月)","50日線>150日線&200日線","株価>50日線","52週安値から+30%以上","52週高値から−25%以内","RSレーティング70以上"];
 const COLS=[["code","コード","l"],["name","銘柄","l"],["last","終値"],["ret1d","前日比%"],["rs","RS"],["tt","テンプレ"],["dd","高値から%"],["dev25","25日乖離%"],["d200","200日線から%"],["pivd","ピボットまで%"],["vol","出来高倍"],["cons","ベース内の押し目%","l"]];
-let cur=D.lists[0].id,sortK=null,sortA=false,selCode=null,span=260;
+let cur=(D.lists.find(l=>l.rows.length)||D.lists[0]).id,sortK=null,sortA=false,selCode=null,span=260;
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null||Number.isNaN(v)?"–":Number(v).toLocaleString("ja-JP",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=v=>v==null?"":v>0?"pos":v<0?"neg":"";
@@ -454,6 +454,7 @@ def main():
         f.write(html)
     rep_dir = args.reports_dir
     os.makedirs(rep_dir, exist_ok=True)
+    for fp in sorted(glob.glob(os.path.join(rep_dir, "sepa_*.html")))[:-29]: os.remove(fp)  # 30日分だけ残す
     with open(os.path.join(rep_dir, f"sepa_{today}.html"), "w", encoding="utf-8") as f:
         f.write(html)
 
