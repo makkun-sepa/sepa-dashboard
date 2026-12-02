@@ -204,7 +204,7 @@ def pct(a, b):
 
 def analyze(df: pd.DataFrame, zz=5.0, base_days=130) -> dict:
     c, h, l, v = df["Close"], df["High"], df["Low"], df["Volume"]
-    ma = {n: c.rolling(n).mean() for n in (25, 50, 150, 200)}
+    ma = {n: c.rolling(n).mean() for n in (10, 25, 50, 150, 200)}
     last = c.iloc[-1]
     m50, m150, m200 = ma[50].iloc[-1], ma[150].iloc[-1], ma[200].iloc[-1]
     m200_1m = ma[200].iloc[-22]
@@ -280,6 +280,7 @@ def build(universe, data, bench_df):
             d=[x.strftime("%Y-%m-%d") for x in d.index],
             o=r1(d.Open), h=r1(d.High), l=r1(d.Low), c=r1(d.Close),
             v=[int(x) if pd.notna(x) else 0 for x in d.Volume],
+            m10=r1(a["ma"][10].iloc[-CHART_DAYS:]), m25=r1(a["ma"][25].iloc[-CHART_DAYS:]),
             m50=r1(a["ma"][50].iloc[-CHART_DAYS:]), m150=r1(a["ma"][150].iloc[-CHART_DAYS:]),
             m200=r1(a["ma"][200].iloc[-CHART_DAYS:]),
             piv=round(float(a["pivot"]), 1), hi52=round(float(a["hi52"]), 1),
@@ -418,7 +419,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 .rng button.on{background:var(--ink);color:#fff}
 .cv{position:relative;width:100%;height:440px}.cv canvas{position:absolute;left:0;top:0;width:100%;height:100%}
 #tip{position:absolute;pointer-events:none;background:rgba(31,35,40,.92);color:#fff;font-size:11px;padding:6px 8px;border-radius:6px;display:none;line-height:1.5;z-index:3}
-.legend{font-size:11px;color:var(--mute);margin-top:4px}.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin:0 4px 0 10px}
+.legend{font-size:11px;color:var(--mute);margin-top:4px;user-select:none}.legend span{cursor:pointer;white-space:nowrap}.legend span.off{opacity:.35;text-decoration:line-through}.legend i{display:inline-block;width:14px;height:3px;vertical-align:middle;margin:0 4px 0 10px}
 .ttgrid{display:grid;grid-template-columns:1fr 1fr;gap:2px 12px;font-size:12px;margin-top:8px}
 .search{margin-left:auto}.search input{border:1px solid var(--line);border-radius:999px;padding:6px 12px;width:180px}
 </style></head><body>
@@ -433,12 +434,18 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
   <div class="rng"><button data-n="130">6か月</button><button data-n="260" class="on">1年</button></div>
   <div id="ctitle">銘柄をクリックしてね</div><div id="cinfo"></div>
   <div class="cv" id="cv"><canvas id="c1"></canvas><canvas id="c2"></canvas><div id="tip"></div></div>
-  <div class="legend"><i style="background:#2563eb"></i>50日線<i style="background:#f59e0b"></i>150日線<i style="background:#dc2626"></i>200日線<i style="background:#16a34a;height:0;border-top:2px dashed #16a34a"></i>ピボット<i style="background:#9ca3af;height:0;border-top:2px dotted #9ca3af"></i>52週高値</div>
+  <div class="legend" id="legend"></div>
   <div class="ttgrid" id="ttgrid"></div>
  </section>
 </main>
 <script>
 const D=__DATA__;
+const MAS=[{k:"m10",n:"10日線",c:"#a855f7",w:1.1,d:[]},{k:"m25",n:"25日線",c:"#0891b2",w:1.1,d:[4,3]},{k:"m50",n:"50日線",c:"#2563eb",w:1.5,d:[]},{k:"m150",n:"150日線",c:"#f59e0b",w:1.3,d:[]},{k:"m200",n:"200日線",c:"#dc2626",w:1.6,d:[]}];
+let maOn={m10:true,m25:true,m50:true,m150:false,m200:true};
+try{const sv=JSON.parse(localStorage.getItem("sepa_ma")||"null");if(sv)maOn={...maOn,...sv}}catch(e){}
+function legend(){$("legend").innerHTML=MAS.map(m=>`<span data-k="${m.k}" class="${maOn[m.k]?"":"off"}"><i style="background:${m.c};${m.d.length?`height:0;border-top:2px dashed ${m.c}`:""}"></i>${m.n}</span>`).join("")+
+ '<span style="cursor:default"><i style="height:0;border-top:2px dashed #16a34a"></i>ピボット</span><span style="cursor:default"><i style="height:0;border-top:2px dotted #9ca3af"></i>52週高値</span><span style="cursor:default;margin-left:8px">（線の名前をタップで表示／非表示）</span>';
+ document.querySelectorAll("#legend span[data-k]").forEach(e=>e.onclick=()=>{maOn[e.dataset.k]=!maOn[e.dataset.k];try{localStorage.setItem("sepa_ma",JSON.stringify(maOn))}catch(_){}legend();if(selCode)draw(D.charts[selCode])});}
 const TTL=["株価>150日線&200日線","150日線>200日線","200日線が上向き(1か月)","50日線>150日線&200日線","株価>50日線","52週安値から+30%以上","52週高値から−25%以内","RSレーティング70以上"];
 const COLS=[["code","コード","l"],["name","銘柄","l"],["last","終値"],["ret1d","前日比%"],["rs","RS"],["tt","テンプレ"],["dd","高値から%"],["dev25","25日乖離%"],["d200","200日線から%"],["pivd","ピボットまで%"],["vol","出来高倍"],["cons","ベース内の押し目%","l"]];
 let cur=(D.lists.find(l=>l.rows.length)||D.lists[0]).id,sortK=null,sortA=false,selCode=null,span=260;
@@ -478,20 +485,20 @@ function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelR
  [cv,ov].forEach(x=>{x.width=W*dpr;x.height=H*dpr;x.getContext("2d").setTransform(dpr,0,0,dpr,0,0)});
  const g=cv.getContext("2d"),n0=Math.max(0,C.c.length-span),idx=[...Array(C.c.length-n0).keys()].map(i=>i+n0),n=idx.length;
  const L=8,R=58,T=8,PH=H*0.74,VT=PH+18,VH=H-VT-18,w=(W-L-R)/n;
- let lo=Infinity,hi=-Infinity;idx.forEach(i=>{lo=Math.min(lo,C.l[i]??Infinity);hi=Math.max(hi,C.h[i]??-Infinity);[C.m50[i],C.m150[i],C.m200[i]].forEach(m=>{if(m!=null){lo=Math.min(lo,m);hi=Math.max(hi,m)}})});
+ let lo=Infinity,hi=-Infinity;idx.forEach(i=>{lo=Math.min(lo,C.l[i]??Infinity);hi=Math.max(hi,C.h[i]??-Infinity);MAS.filter(m=>maOn[m.k]&&C[m.k]).map(m=>C[m.k][i]).forEach(m=>{if(m!=null){lo=Math.min(lo,m);hi=Math.max(hi,m)}})});
  [C.piv].forEach(p=>{if(p<hi*1.15&&p>lo*0.85){lo=Math.min(lo,p);hi=Math.max(hi,p)}});const pad=(hi-lo)*0.05;lo-=pad;hi+=pad;
  const y=p=>T+(hi-p)/(hi-lo)*(PH-T),x=k=>L+(k+0.5)*w;
  g.clearRect(0,0,W,H);g.font="11px -apple-system,sans-serif";g.fillStyle="#6b7280";g.strokeStyle="#eef0f3";g.lineWidth=1;
  for(let s=0;s<=5;s++){const p=lo+(hi-lo)*s/5,yy=y(p);g.beginPath();g.moveTo(L,yy);g.lineTo(W-R,yy);g.stroke();g.fillText(Math.round(p).toLocaleString(),W-R+4,yy+4);}
  let pm="";idx.forEach((i,k)=>{const m=C.d[i].slice(0,7);if(m!=pm){if(pm){g.fillText(C.d[i].slice(2,7).replace("-","/"),x(k)-14,H-4);g.beginPath();g.moveTo(x(k),T);g.lineTo(x(k),H-16);g.stroke()}pm=m}});
- const line=(arr,col,dash)=>{g.strokeStyle=col;g.lineWidth=1.4;g.setLineDash(dash||[]);g.beginPath();let st=false;idx.forEach((i,k)=>{if(arr[i]==null)return;st?g.lineTo(x(k),y(arr[i])):g.moveTo(x(k),y(arr[i]));st=true});g.stroke();g.setLineDash([])};
+ const line=(arr,col,dash,lw)=>{g.strokeStyle=col;g.lineWidth=lw||1.4;g.setLineDash(dash||[]);g.beginPath();let st=false;idx.forEach((i,k)=>{if(arr[i]==null)return;st?g.lineTo(x(k),y(arr[i])):g.moveTo(x(k),y(arr[i]));st=true});g.stroke();g.setLineDash([])};
  const hline=(p,col,dash,lab,right)=>{if(p<lo||p>hi)return;g.strokeStyle=col;g.setLineDash(dash);g.lineWidth=1.2;g.beginPath();g.moveTo(L,y(p));g.lineTo(W-R,y(p));g.stroke();g.setLineDash([]);g.fillStyle=col;const tw=g.measureText(lab).width;g.fillText(lab,right?W-R-tw-4:L+4,y(p)-4)};
  hline(C.hi52,"#9ca3af",[2,3],"52週高値 "+Math.round(C.hi52).toLocaleString(),true);hline(C.piv,"#16a34a",[6,4],"ピボット "+Math.round(C.piv).toLocaleString(),false);
  idx.forEach((i,k)=>{if(C.o[i]==null)return;const up=C.c[i]>=C.o[i],col=up?"#16a34a":"#dc2626";g.strokeStyle=col;g.fillStyle=col;g.lineWidth=1;
   g.beginPath();g.moveTo(x(k),y(C.h[i]));g.lineTo(x(k),y(C.l[i]));g.stroke();const bw=Math.max(1,w*0.7),yo=y(C.o[i]),yc=y(C.c[i]);
   if(up){g.fillStyle="#fff";g.fillRect(x(k)-bw/2,Math.min(yo,yc),bw,Math.max(1,Math.abs(yc-yo)));g.strokeRect(x(k)-bw/2,Math.min(yo,yc),bw,Math.max(1,Math.abs(yc-yo)))}
   else g.fillRect(x(k)-bw/2,Math.min(yo,yc),bw,Math.max(1,Math.abs(yc-yo)));});
- line(C.m200,"#dc2626");line(C.m150,"#f59e0b");line(C.m50,"#2563eb");
+ [...MAS].reverse().forEach(m=>{if(maOn[m.k]&&C[m.k]){g.lineWidth=m.w;line(C[m.k],m.c,m.d,m.w)}});
  const vmax=Math.max(...idx.map(i=>C.v[i]))||1,va=[];idx.forEach((i,k)=>{const s=C.v.slice(Math.max(0,i-49),i+1);va.push(s.reduce((a,b)=>a+b,0)/s.length);
   g.fillStyle=C.c[i]>=(C.c[i-1]??C.c[i])?"rgba(22,163,74,.55)":"rgba(220,38,38,.55)";const hh=C.v[i]/vmax*VH;g.fillRect(x(k)-Math.max(1,w*0.7)/2,VT+VH-hh,Math.max(1,w*0.7),hh)});
  g.strokeStyle="#6b7280";g.lineWidth=1;g.beginPath();va.forEach((v,k)=>{const yy=VT+VH-v/vmax*VH;k?g.lineTo(x(k),yy):g.moveTo(x(k),yy)});g.stroke();g.fillStyle="#6b7280";g.fillText("出来高",L+2,VT+10);
@@ -506,7 +513,7 @@ function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelR
  ov.ontouchstart=tch;ov.ontouchmove=tch;ov.ontouchend=()=>setTimeout(()=>{o.clearRect(0,0,W,H);tip.style.display="none"},1500);}
 document.querySelectorAll(".rng button").forEach(b=>b.onclick=()=>{span=+b.dataset.n;document.querySelectorAll(".rng button").forEach(x=>x.classList.toggle("on",x==b));if(selCode)draw(D.charts[selCode])});
 window.onresize=()=>{if(selCode)draw(D.charts[selCode])};
-head();tabs();table();
+legend();head();tabs();table();
 </script></body></html>"""
 
 
