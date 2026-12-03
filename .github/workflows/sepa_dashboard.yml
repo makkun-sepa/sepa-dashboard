@@ -1,4 +1,4 @@
-# 平日17:00(日本時間)にSEPAダッシュボード＋F7を作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
+# 平日17:00(日本時間)にSEPAダッシュボード＋F7＋ふみ式を作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
 name: SEPA dashboard
 on:
   schedule:
@@ -12,7 +12,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 80
+    timeout-minutes: 110
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -36,6 +36,15 @@ jobs:
         run: |
           rm -f f7/f7_data.json
           python f7_build.py
+      - name: ふみ式（日経225：買わない銘柄の逆を探す）
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          TZ: Asia/Tokyo
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: |
+          rm -f fumi/fumi_data.json
+          python fumi_build.py
       - name: Save J-Quants cache
         if: always()
         continue-on-error: true
