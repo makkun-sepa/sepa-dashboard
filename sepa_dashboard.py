@@ -404,6 +404,24 @@ def load_f7(path: str, data_date: str):
     return lists, F.get("charts", {}), kpi
 
 
+# ------------------------------------------------------------------ ふみ式
+def load_fumi(path: str, data_date: str):
+    """fumi_build.py が作った JSON を読んで、タブ2つ（候補・全225）を返す"""
+    if not path or not os.path.exists(path):
+        return [dict(id="fumi", title="🦔 ふみ式候補", kind="fumi", n=0, rows=[], cols=[["code", "コード", "l"]],
+                     desc="今日はふみ式の計算ができなかったよ（GitHubの「Actions」でふみ式のステップのログを見てね）。")], None
+    with open(path, encoding="utf-8") as f:
+        F = json.load(f)
+    stale = "" if F["date"] == data_date else f"【注意】ふみ式のデータ日付は {F['date']}（ダッシュボードは {data_date}）。"
+    demo = "【デモデータ：中身に意味はありません】" if F.get("demo") else ""
+    lists = []
+    for L in F["lists"]:
+        L = dict(L)
+        L["desc"] = demo + stale + L["desc"]
+        lists.append(L)
+    return lists, dict(clear=F["n_clear"], one=F["n_one"])
+
+
 # ------------------------------------------------------------------ HTML
 def render(t, lists, charts, benches, meta, f7_lists=()) -> str:
     bl = []
@@ -482,6 +500,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 .pos{color:var(--up)}.neg{color:var(--dn)}.badge{display:inline-block;font-size:10px;padding:1px 6px;border-radius:999px;background:#fde68a;color:#7c2d12;margin-left:4px}
 .empty{color:var(--mute);padding:20px;text-align:center}
 .tab.f7{border-color:#f59e0b}.tab.f7.on{background:#b45309;border-color:#b45309}
+.tab.fumi{border-color:#a3a3a3}.tab.fumi.on{background:#57534e;border-color:#57534e}
 tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;min-width:180px;font-size:12px;color:var(--mute)}
 #chartbox{position:sticky;top:52px;align-self:start}
 #ctitle{font-weight:700;font-size:16px}#cinfo{color:var(--mute);font-size:12px;margin:2px 0 6px}
@@ -534,6 +553,7 @@ function head(){const m=D.meta,b=m.breadth;
   $("regime").innerHTML=R.on?`<b>🟢 今日の地合い：新規買いOK</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${sg(R.dev)}${fmt(R.dev,2)}%</b> 上（${md(R.since)}から${R.days}営業日連続）。次の営業日の寄りで、新しく買ってもいい日だよ`
   :`<b>🔴 今日の地合い：新規買いはお休み</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${fmt(R.dev,2)}%</b> 下（${md(R.since)}から${R.days}営業日連続）。新しくは買わない日。持ってる株は損切り・決済のルールどおりでOK`;}
  else $("regime").style.display="none";
+ if(m.fumi)k.unshift([`${m.fumi.clear}件 / ${m.fumi.one}件`,"ふみ式 全クリア / あと1つ"]);
  if(m.f7)k.unshift([`${m.f7.today}件 / ${m.f7.open}件`,"F7 今日の候補 / 保有中(ペーパー)"]);
  $("kpis").innerHTML=k.map(([a,s])=>`<div class="kpi"><b>${a}</b><span>${s}</span></div>`).join("");}
 function tabs(){$("tabs").innerHTML=D.lists.map(l=>`<div class="tab ${l.kind||""} ${l.id==cur?"on":""}" data-id="${l.id}">${l.title}<span class="n">${cnt(l)}</span></div>`).join("")+`<div class="search"><input id="q" placeholder="コード・銘柄名で検索"></div>`;
@@ -579,6 +599,8 @@ function showF7(code,f){const C=D.charts[code],a=rowOf(code),L=D.lists.find(l=>l
  if(f.rev!=null)it.push(`上方修正 ${f.rev>0?"+":""}${fmt(f.rev)}%`+(f.rd?`（${f.rd}${f.rdays!=null?`・${f.rdays}日前`:""}）`:""));
  if(f.vr!=null)it.push(`出来高 50日平均の${fmt(f.vr,2)}倍`);if(f.rsp!=null)it.push(`RS 全銘柄の上位${Math.max(1,100-f.rsp)}%`);
  if(f.sdays!=null||f.chg!=null)it.push(`信用売残 出来高${fmt(f.sdays,2)}日分 ／ 買残4週 ${f.chg>0?"+":""}${fmt(f.chg)}%`);if(f.mok)it.push(`信用 ${f.mok}`);
+ if(f.j_pos){const J=[["j_pos","月足",`位置${fmt(f.pos,0)}%`],["j_per","PER",f.per!=null?`${fmt(f.per)}倍${f.perk=="実"?"(実績)":""}`:""],["j_op","営業益",""],["j_div","配当",f.dy!=null?`利回り${fmt(f.dy,2)}%`:""],["j_mrg","信用買残",f.ld!=null?`出来高${fmt(f.ld)}日分・倍率${fmt(f.mr)}`:""],["j_ern","決算",(f.gr!=null?`前年比${f.gr>0?"+":""}${fmt(f.gr)}%`:"")+(f.rvp!=null?` 直近修正${f.rvp>0?"+":""}${fmt(f.rvp)}%`:"")],["j_trd","トレンド",f.dma!=null?`75日線から${f.dma>0?"+":""}${fmt(f.dma)}%`:""]];
+  J.forEach(([k,n,v])=>it.push(`${f[k]} ${n} ${v}`));}
  if(f.sec)it.push(`業種 ${f.sec}`);if(f.memo)it.push(`メモ ${f.memo}`);
  $("cinfo").textContent=a?`日経225銘柄 ／ RS(225内) ${a.rs} ／ テンプレ ${a.tt}/8`:"日経225以外の銘柄（チャートはF7のデータから）";
  $("ttgrid").innerHTML=it.map(s=>`<div>${s}</div>`).join("")+(a?a.ttd.map((ok,i)=>`<div>${ok?"✅":"❌"} ${TTL[i]}</div>`).join(""):"");
@@ -641,6 +663,8 @@ def main():
                     help="日付つきコピーの保存先（GitHub Pages なら docs/reports）")
     ap.add_argument("--no-open", action="store_true", help="作ったあとブラウザで開かない")
     ap.add_argument("--csv-dir", help="テスト用：yfinanceの代わりに <ticker>.csv を読む")
+    ap.add_argument("--fumi", default=os.path.join(HERE, "fumi", "fumi_data.json"),
+                    help="fumi_build.py が作ったJSON（なければふみ式タブは「計算できなかった」表示）")
     ap.add_argument("--f7", default=os.path.join(HERE, "f7", "f7_data.json"),
                     help="f7_build.py が作ったJSON（なければF7タブは「計算できなかった」表示）")
     args = ap.parse_args()
@@ -679,9 +703,10 @@ def main():
     f7_lists, f7_charts, f7_kpi = load_f7(args.f7, today)
     for k, v in f7_charts.items():
         charts.setdefault(k, v)  # 225銘柄はダッシュボードのチャート、それ以外はF7側のチャート
+    fumi_lists, fumi_kpi = load_fumi(args.fumi, today)
     meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday,
-                source=source, f7=f7_kpi)
-    html = render(t, lists, charts, benches, meta, f7_lists)
+                source=source, f7=f7_kpi, fumi=fumi_kpi)
+    html = render(t, lists, charts, benches, meta, list(f7_lists) + list(fumi_lists))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
@@ -697,7 +722,7 @@ def main():
             continue
         names = "、".join(f"{r.name}({r.code})" for r in sub.head(8).itertuples())
         print(f"{title} {len(sub)}件  {names}{' …' if len(sub) > 8 else ''}")
-    for L in f7_lists:
+    for L in list(f7_lists) + list(fumi_lists):
         print(f"{L['title']} {L['n']}件")
     print(f"\nダッシュボード: {args.out}")
     if intraday:
