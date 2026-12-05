@@ -10,6 +10,10 @@
   - 売り：シグナル日から10営業日目の引け
   - 同じ銘柄を持っている間（買い待ち・保有中）に出た次のシグナルは記録しない
   - 参考：8%の逆指値を置いた場合の損益も別の列に記録する（ルール本体ではない）
+  - 観察用（2026-12-05追加、売買ルールには使わない）：シグナル日に
+      相場↑ … TOPIXが200日線より上で、200日線が20営業日前より上
+      銘柄↑ … 終値＞50日線＞200日線で、200日線が20営業日前より上
+    検証では「相場↑・銘柄↑」の強ブレイクが一番強かった（20日で+3.27%、同じ条件で毎日買うと+1.06%）
 
 根拠（2015〜2026年、Yahoo Financeの日足で検証）：+5%以上の強ブレイクを10日持つと平均+1.16%、
 同じ期間に毎日ただ買った場合は+0.48%。12年中8年で上回った。普通の20日高値ブレイクには優位性なし。
@@ -46,9 +50,24 @@ HOLD = 10          # シグナル日から何営業日目の引けで売るか
 STOP = 0.08        # 参考の逆指値
 RECENT_DAYS = 10   # 「強ブレイク」タブに出す直近の営業日数
 
-COLUMNS = ["signal_date", "code", "name", "margin_pct", "n_same_day", "entry_date", "entry_price",
-           "exit_date", "exit_price", "return_pct", "return_with_stop_pct", "stop_hit_date",
+COLUMNS = ["signal_date", "code", "name", "margin_pct", "n_same_day", "mkt_up", "stock_up", "entry_date",
+           "entry_price", "exit_date", "exit_price", "return_pct", "return_with_stop_pct", "stop_hit_date",
            "status", "unrealized_pct", "recorded_on"]
+
+
+def uptrend(close: pd.DataFrame | pd.Series) -> pd.DataFrame | pd.Series:
+    """終値＞50日線＞200日線、かつ200日線が20営業日前より上。データ不足はNaN。"""
+    m50 = close.rolling(50, min_periods=50).mean()
+    m200 = close.rolling(200, min_periods=200).mean()
+    ok = (close > m50) & (m50 > m200) & (m200 > m200.shift(20))
+    return ok.where(m200.shift(20).notna())
+
+
+def market_uptrend(index_close: pd.Series) -> pd.Series:
+    """指数が200日線より上、かつ200日線が20営業日前より上。"""
+    m200 = index_close.rolling(200, min_periods=200).mean()
+    ok = (index_close > m200) & (m200 > m200.shift(20))
+    return ok.where(m200.shift(20).notna())
 
 
 def _f(x, n=2):
@@ -63,8 +82,14 @@ def _s(x):
     return "" if x is None or (isinstance(x, float) and math.isnan(x)) else str(x)
 
 
-def build_trades(p: dict, codes: list[str], names: dict, since: pd.Timestamp) -> pd.DataFrame:
+def _mark(v) -> str:
+    return "" if v is None or pd.isna(v) else ("↑" if bool(v) else "×")
+
+
+def build_trades(p: dict, codes: list[str], names: dict, since: pd.Timestamp, mkt: pd.Series) -> pd.DataFrame:
     O, H, L, C = (p[k][codes] for k in ("O", "H", "L", "C"))
+    st_up = uptrend(C)
+    mkt = mkt.reindex(C.index) if mkt is not None else pd.Series(np.nan, index=C.index)
     hi = H.shift(1).rolling(LOOKBACK, min_periods=LOOKBACK).max()
     mg = C / hi - 1
     sig = mg >= MARGIN
@@ -80,7 +105,8 @@ def build_trades(p: dict, codes: list[str], names: dict, since: pd.Timestamp) ->
                 continue
             busy_until = i + HOLD
             rec = dict(signal_date=td[i].date().isoformat(), code=code[:4], name=names.get(code, code[:4]),
-                       margin_pct=round(float(mg[code].iat[i]) * 100, 2), n_same_day=int(n_same.iat[i]))
+                       margin_pct=round(float(mg[code].iat[i]) * 100, 2), n_same_day=int(n_same.iat[i]),
+                       mkt_up=_mark(mkt.iat[i]), stock_up=_mark(st_up[code].iat[i]))
             if i + 1 > last:
                 rec["status"] = "エントリー待ち"
                 rows.append(rec)
@@ -163,6 +189,7 @@ def main():
         codes = list(client.codes)
         names = {c: f"デモ{c[:4]}" for c in codes}
         since = pd.Timestamp(weekdays[-60])
+        topix = None
         print("*** デモモード（合成データ）: 結果に意味はありません ***")
     else:
         key = base._clean_key(os.environ.get("JQUANTS_API_KEY"))
@@ -170,11 +197,13 @@ def main():
             sys.exit("JQUANTS_API_KEY が設定されていないか、形がおかしいよ（GitHubのSecretsを確認してね）")
         client = base.JQClient(key)
         cache = Path(a.cache)
-        weekdays = list(pd.bdate_range(since - pd.DateOffset(days=60), pd.Timestamp(today)))
+        weekdays = list(pd.bdate_range(since - pd.DateOffset(days=430), pd.Timestamp(today)))
         uni = pd.read_csv(a.universe, dtype=str)
         uni["code"] = uni["code"].str.strip()
         codes = [c + "0" for c in uni["code"]]
         names = dict(zip(codes, uni["name"].str.strip()))
+        import sepa_dashboard as dash
+        topix = dash.fetch_topix(key, days=int((pd.Timestamp(today) - since).days) + 460)
 
     bars = base.fetch_by_date(client, cache, "bars", base.EP_BARS, weekdays, base.BAR_COLS, "日足", refresh_last=1)
     p = base.build_panels(bars)
@@ -183,7 +212,13 @@ def main():
     latest = td[-1].date().isoformat()
     print(f"強ブレイク：{len(codes)}銘柄、データ最終日 {latest}")
 
-    trades = build_trades(p, codes, names, since)
+    if topix is not None and len(topix):
+        mkt = market_uptrend(topix["Close"])
+        print(f"相場の判定：TOPIX（最新 {topix.index[-1].date()}）")
+    else:  # 取れなければ（デモも）対象銘柄の平均で代用
+        mkt = market_uptrend((p["C"][codes] / p["C"][codes].iloc[0]).mean(axis=1))
+        print("相場の判定：TOPIXが取れなかったので、対象銘柄の平均で代用")
+    trades = build_trades(p, codes, names, since, mkt)
     old = pd.read_csv(ledger_path, dtype=str) if ledger_path.exists() else pd.DataFrame(columns=COLUMNS)
     led = merge(old, trades, today.isoformat())
     led.to_csv(ledger_path, index=False, encoding="utf-8-sig")
@@ -191,13 +226,17 @@ def main():
     led["live"] = is_live(led)
     done = led[led["status"] == "決済"]
     live_done = done[done["live"]]
+    both = done[(done["mkt_up"] == "↑") & (done["stock_up"] == "↑")]
     summ = (f"本番の記録：{stats(live_done['return_pct'])}／"
+            f"うち相場↑・銘柄↑：{stats(live_done[(live_done['mkt_up'] == '↑') & (live_done['stock_up'] == '↑')]['return_pct'])}／"
             f"{since.date().isoformat()}以降の全シグナル：{stats(done['return_pct'])}"
-            f"（8%逆指値ありなら {stats(done['return_with_stop_pct'])}）")
+            f"（8%逆指値ありなら {stats(done['return_with_stop_pct'])}）、うち相場↑・銘柄↑：{stats(both['return_pct'])}")
     rules = ("ルール：日経225の銘柄が、終値で前日までの20営業日の高値を5%以上上回った日にシグナル→翌営業日の寄りで買い、"
              "シグナル日から10営業日目の引けで売り。同じ銘柄を持っている間の次のシグナルは記録しない。"
              "「逆指値あり%」は8%の損切りを置いた場合の参考。「本番」＝買う日より前に見つけて記録できた分。"
-             "根拠：2015〜2026年の検証で、この形は10日で平均+1.16%（毎日ただ買うと+0.48%）、12年中8年で上回った。")
+             "根拠：2015〜2026年の検証で、この形は10日で平均+1.16%（毎日ただ買うと+0.48%）、12年中8年で上回った。"
+             "「トレンド」は観察用の印（売買ルールには使わない）：相場↑＝TOPIXが上向きの200日線より上、"
+             "銘柄↑＝終値＞50日線＞200日線で200日線が上向き。検証では相場↑・銘柄↑の強ブレイクが一番強かった。")
 
     close = p["C"]
 
@@ -208,6 +247,7 @@ def main():
         now_px = _f(r["exit_price"], 1) if closed else (_f(close[c5].iat[-1], 1) if buy and c5 in close else None)
         return dict(kb="★本番" if r["live"] else "過去分", sd=_s(r["signal_date"]), code=str(r["code"]),
                     name=_s(r["name"]), mg=_f(r["margin_pct"]), ns=_f(r["n_same_day"], 0), st=_s(r["status"]),
+                    tr=f"{_s(r['mkt_up']) or '－'}/{_s(r['stock_up']) or '－'}",
                     buy=buy, now=now_px, pl=_f(r["return_pct"]) if closed else _f(r["unrealized_pct"]),
                     pls=_f(r["return_with_stop_pct"]), ed=_s(r["exit_date"]), rec=_s(r["recorded_on"]))
 
@@ -215,7 +255,7 @@ def main():
     open_mask = led["status"].isin(["エントリー待ち", "保有中"])
     recent = led[open_mask | (led["signal_date"].astype(str) >= recent_from)]
     cols = [["kb", "記録", "l"], ["sd", "シグナル日", "l"], ["code", "コード", "l"], ["name", "銘柄", "l"],
-            ["mg", "高値からの抜け幅%", "", 2, 1], ["st", "状態", "l"], ["buy", "買値(翌日寄り)", "", 1],
+            ["mg", "高値からの抜け幅%", "", 2, 1], ["tr", "トレンド(相場/銘柄)", "l"], ["st", "状態", "l"], ["buy", "買値(翌日寄り)", "", 1],
             ["now", "現在値/決済値", "", 1], ["pl", "損益%", "", 2, 1], ["pls", "逆指値あり%", "", 2, 1],
             ["ed", "決済日", "l"], ["ns", "同日のシグナル数", "", 0], ["rec", "検出日", "l"]]
     today_sig = led[led["signal_date"].astype(str) == latest]
@@ -237,7 +277,8 @@ def main():
     if today_sig.empty:
         print("今日のシグナル：なし")
     for _, r in today_sig.iterrows():
-        print(f"  {r['name']}({r['code']}) 20日高値から+{float(r['margin_pct']):.2f}% → 翌営業日の寄りで買い")
+        print(f"  {r['name']}({r['code']}) 20日高値から+{float(r['margin_pct']):.2f}% "
+              f"（相場{r['mkt_up'] or '－'}・銘柄{r['stock_up'] or '－'}） → 翌営業日の寄りで買い")
     print(f"買い待ち・保有中：{int(open_mask.sum())}件")
     print(summ)
 
