@@ -440,6 +440,24 @@ def load_crash(path: str, data_date: str):
     return lists, F.get("charts", {}), dict(today=F["n_today"], open=F["n_open"])
 
 
+# ------------------------------------------------------------------ 強ブレイク（+5%）
+def load_bo5(path: str, data_date: str):
+    """breakout5_build.py が作った JSON を読んで、タブ2つ（シグナル・記録）を返す"""
+    if not path or not os.path.exists(path):
+        return [dict(id="bo5", title="🚀 強ブレイク(+5%)", kind="bo5", n=0, rows=[], cols=[["code", "コード", "l"]],
+                     desc="今日は強ブレイクの計算ができなかったよ（GitHubの「Actions」で強ブレイクのステップのログを見てね）。")], None
+    with open(path, encoding="utf-8") as f:
+        F = json.load(f)
+    stale = "" if F["date"] == data_date else f"【注意】強ブレイクのデータ日付は {F['date']}（ダッシュボードは {data_date}）。"
+    demo = "【テスト用データ：中身に意味はありません】" if F.get("demo") else ""
+    lists = []
+    for L in F["lists"]:
+        L = dict(L)
+        L["desc"] = demo + stale + L["desc"]
+        lists.append(L)
+    return lists, dict(today=F["n_today"], open=F["n_open"])
+
+
 # ------------------------------------------------------------------ HTML
 def render(t, lists, charts, benches, meta, f7_lists=()) -> str:
     bl = []
@@ -520,6 +538,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 .tab.f7{border-color:#f59e0b}.tab.f7.on{background:#b45309;border-color:#b45309}
 .tab.fumi{border-color:#a3a3a3}.tab.fumi.on{background:#57534e;border-color:#57534e}
 .tab.crash{border-color:#60a5fa}.tab.crash.on{background:#1d4ed8;border-color:#1d4ed8}
+.tab.bo5{border-color:#f472b6}.tab.bo5.on{background:#be185d;border-color:#be185d}
 tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;min-width:180px;font-size:12px;color:var(--mute)}
 #chartbox{position:sticky;top:52px;align-self:start}
 #ctitle{font-weight:700;font-size:16px}#cinfo{color:var(--mute);font-size:12px;margin:2px 0 6px}
@@ -572,6 +591,7 @@ function head(){const m=D.meta,b=m.breadth;
   $("regime").innerHTML=R.on?`<b>🟢 今日の地合い：新規買いOK</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${sg(R.dev)}${fmt(R.dev,2)}%</b> 上（${md(R.since)}から${R.days}営業日連続）。次の営業日の寄りで、新しく買ってもいい日だよ`
   :`<b>🔴 今日の地合い：新規買いはお休み</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${fmt(R.dev,2)}%</b> 下（${md(R.since)}から${R.days}営業日連続）。新しくは買わない日。持ってる株は損切り・決済のルールどおりでOK`;}
  else $("regime").style.display="none";
+ if(m.bo5)k.unshift([`${m.bo5.today}件 / ${m.bo5.open}件`,"強ブレイク 今日のシグナル / 待ち・保有中(ペーパー)"]);
  if(m.crash)k.unshift([`${m.crash.today}件 / ${m.crash.open}件`,"急落 今日の同時急落 / 待ち・保有中(ペーパー)"]);
  if(m.fumi)k.unshift([`${m.fumi.clear}件 / ${m.fumi.one}件`,"ふみ式 全クリア / あと1つ"]);
  if(m.f7)k.unshift([`${m.f7.today}件 / ${m.f7.open}件`,"F7 今日の候補 / 保有中(ペーパー)"]);
@@ -689,6 +709,8 @@ def main():
                     help="f7_build.py が作ったJSON（なければF7タブは「計算できなかった」表示）")
     ap.add_argument("--crash", default=os.path.join(HERE, "crash", "crash_data.json"),
                     help="crash_build.py が作ったJSON（なければ急落タブは「計算できなかった」表示）")
+    ap.add_argument("--bo5", default=os.path.join(HERE, "breakout5", "breakout5_data.json"),
+                    help="breakout5_build.py が作ったJSON（なければ強ブレイクタブは「計算できなかった」表示）")
     args = ap.parse_args()
 
     universe = load_universe(args.universe)
@@ -727,11 +749,12 @@ def main():
         charts.setdefault(k, v)  # 225銘柄はダッシュボードのチャート、それ以外はF7側のチャート
     fumi_lists, fumi_kpi = load_fumi(args.fumi, today)
     crash_lists, crash_charts, crash_kpi = load_crash(args.crash, today)
+    bo5_lists, bo5_kpi = load_bo5(args.bo5, today)
     for k, v in crash_charts.items():
         charts.setdefault(k, v)  # 225銘柄はダッシュボードのチャート、KOKUSAIなどは急落リバウンド側のチャート
     meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday,
-                source=source, f7=f7_kpi, fumi=fumi_kpi, crash=crash_kpi)
-    html = render(t, lists, charts, benches, meta, list(f7_lists) + list(fumi_lists) + list(crash_lists))
+                source=source, f7=f7_kpi, fumi=fumi_kpi, crash=crash_kpi, bo5=bo5_kpi)
+    html = render(t, lists, charts, benches, meta, list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
@@ -747,7 +770,7 @@ def main():
             continue
         names = "、".join(f"{r.name}({r.code})" for r in sub.head(8).itertuples())
         print(f"{title} {len(sub)}件  {names}{' …' if len(sub) > 8 else ''}")
-    for L in list(f7_lists) + list(fumi_lists) + list(crash_lists):
+    for L in list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists):
         print(f"{L['title']} {L['n']}件")
     print(f"\nダッシュボード: {args.out}")
     if intraday:
