@@ -1,0 +1,45 @@
+# 検証用（手動で実行）：research/ フォルダの検証スクリプトを、検証用キャッシュ（全銘柄10年分）で回す
+# 結果はログ（「検証」ステップ）に出る
+name: Research - run script
+on:
+  workflow_dispatch:
+    inputs:
+      script:
+        description: "research/ の中のスクリプト名"
+        default: "ma25_study.py"
+      args:
+        description: "追加の引数（空でOK）"
+        default: ""
+permissions:
+  contents: read
+concurrency:
+  group: research-run
+  cancel-in-progress: false
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install pandas numpy requests
+      - name: Restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: jq_cache
+          key: jq-research-${{ github.run_id }}
+          restore-keys: |
+            jq-research-
+      - name: 検証
+        timeout-minutes: 100
+        env:
+          TZ: Asia/Tokyo
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+          SCRIPT: ${{ github.event.inputs.script }}
+          ARGS: ${{ github.event.inputs.args }}
+        run: |
+          case "$SCRIPT" in *[!A-Za-z0-9_.-]*|"") echo "スクリプト名が不正"; exit 1;; esac
+          python "research/$SCRIPT" $ARGS
