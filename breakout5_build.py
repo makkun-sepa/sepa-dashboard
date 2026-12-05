@@ -14,6 +14,8 @@
       相場↑ … TOPIXが200日線より上で、200日線が20営業日前より上
       銘柄↑ … 終値＞50日線＞200日線で、200日線が20営業日前より上
     検証では「相場↑・銘柄↑」の強ブレイクが一番強かった（20日で+3.27%、同じ条件で毎日買うと+1.06%）
+  - 観察用（2026-12-06追加）：シグナル日の25日線からの乖離率（終値÷25日線−1）
+    全銘柄10年の検証では、25日線から+15%以上離れた株は20日後の成績がはっきり悪かった（〜2024 −0.83%、2025〜 −0.71%）
 
 根拠（2015〜2026年、Yahoo Financeの日足で検証）：+5%以上の強ブレイクを10日持つと平均+1.16%、
 同じ期間に毎日ただ買った場合は+0.48%。12年中8年で上回った。普通の20日高値ブレイクには優位性なし。
@@ -50,7 +52,7 @@ HOLD = 10          # シグナル日から何営業日目の引けで売るか
 STOP = 0.08        # 参考の逆指値
 RECENT_DAYS = 10   # 「強ブレイク」タブに出す直近の営業日数
 
-COLUMNS = ["signal_date", "code", "name", "margin_pct", "n_same_day", "mkt_up", "stock_up", "entry_date",
+COLUMNS = ["signal_date", "code", "name", "margin_pct", "n_same_day", "mkt_up", "stock_up", "dev25_pct", "entry_date",
            "entry_price", "exit_date", "exit_price", "return_pct", "return_with_stop_pct", "stop_hit_date",
            "status", "unrealized_pct", "recorded_on"]
 
@@ -89,6 +91,7 @@ def _mark(v) -> str:
 def build_trades(p: dict, codes: list[str], names: dict, since: pd.Timestamp, mkt: pd.Series) -> pd.DataFrame:
     O, H, L, C = (p[k][codes] for k in ("O", "H", "L", "C"))
     st_up = uptrend(C)
+    dev25 = C / C.rolling(25, min_periods=25).mean() - 1
     mkt = mkt.reindex(C.index) if mkt is not None else pd.Series(np.nan, index=C.index)
     hi = H.shift(1).rolling(LOOKBACK, min_periods=LOOKBACK).max()
     mg = C / hi - 1
@@ -106,7 +109,8 @@ def build_trades(p: dict, codes: list[str], names: dict, since: pd.Timestamp, mk
             busy_until = i + HOLD
             rec = dict(signal_date=td[i].date().isoformat(), code=code[:4], name=names.get(code, code[:4]),
                        margin_pct=round(float(mg[code].iat[i]) * 100, 2), n_same_day=int(n_same.iat[i]),
-                       mkt_up=_mark(mkt.iat[i]), stock_up=_mark(st_up[code].iat[i]))
+                       mkt_up=_mark(mkt.iat[i]), stock_up=_mark(st_up[code].iat[i]),
+                       dev25_pct=None if pd.isna(dev25[code].iat[i]) else round(float(dev25[code].iat[i]) * 100, 2))
             if i + 1 > last:
                 rec["status"] = "エントリー待ち"
                 rows.append(rec)
@@ -227,16 +231,19 @@ def main():
     done = led[led["status"] == "決済"]
     live_done = done[done["live"]]
     both = done[(done["mkt_up"] == "↑") & (done["stock_up"] == "↑")]
+    d25 = pd.to_numeric(done["dev25_pct"], errors="coerce")
     summ = (f"本番の記録：{stats(live_done['return_pct'])}／"
             f"うち相場↑・銘柄↑：{stats(live_done[(live_done['mkt_up'] == '↑') & (live_done['stock_up'] == '↑')]['return_pct'])}／"
             f"{since.date().isoformat()}以降の全シグナル：{stats(done['return_pct'])}"
-            f"（8%逆指値ありなら {stats(done['return_with_stop_pct'])}）、うち相場↑・銘柄↑：{stats(both['return_pct'])}")
+            f"（8%逆指値ありなら {stats(done['return_with_stop_pct'])}）、うち相場↑・銘柄↑：{stats(both['return_pct'])}"
+            f"、25日線から+15%以上：{stats(done[d25 >= 15]['return_pct'])}、+15%未満：{stats(done[d25 < 15]['return_pct'])}")
     rules = ("ルール：日経225の銘柄が、終値で前日までの20営業日の高値を5%以上上回った日にシグナル→翌営業日の寄りで買い、"
              "シグナル日から10営業日目の引けで売り。同じ銘柄を持っている間の次のシグナルは記録しない。"
              "「逆指値あり%」は8%の損切りを置いた場合の参考。「本番」＝買う日より前に見つけて記録できた分。"
              "根拠：2015〜2026年の検証で、この形は10日で平均+1.16%（毎日ただ買うと+0.48%）、12年中8年で上回った。"
              "「トレンド」は観察用の印（売買ルールには使わない）：相場↑＝TOPIXが上向きの200日線より上、"
-             "銘柄↑＝終値＞50日線＞200日線で200日線が上向き。検証では相場↑・銘柄↑の強ブレイクが一番強かった。")
+             "銘柄↑＝終値＞50日線＞200日線で200日線が上向き。検証では相場↑・銘柄↑の強ブレイクが一番強かった。"
+             "「25日線乖離%」も観察用：全銘柄10年の検証で、25日線から+15%以上離れた株はその後20日の成績が悪かった。")
 
     close = p["C"]
 
@@ -247,7 +254,7 @@ def main():
         now_px = _f(r["exit_price"], 1) if closed else (_f(close[c5].iat[-1], 1) if buy and c5 in close else None)
         return dict(kb="★本番" if r["live"] else "過去分", sd=_s(r["signal_date"]), code=str(r["code"]),
                     name=_s(r["name"]), mg=_f(r["margin_pct"]), ns=_f(r["n_same_day"], 0), st=_s(r["status"]),
-                    tr=f"{_s(r['mkt_up']) or '－'}/{_s(r['stock_up']) or '－'}",
+                    tr=f"{_s(r['mkt_up']) or '－'}/{_s(r['stock_up']) or '－'}", d25=_f(r["dev25_pct"], 1),
                     buy=buy, now=now_px, pl=_f(r["return_pct"]) if closed else _f(r["unrealized_pct"]),
                     pls=_f(r["return_with_stop_pct"]), ed=_s(r["exit_date"]), rec=_s(r["recorded_on"]))
 
@@ -255,7 +262,7 @@ def main():
     open_mask = led["status"].isin(["エントリー待ち", "保有中"])
     recent = led[open_mask | (led["signal_date"].astype(str) >= recent_from)]
     cols = [["kb", "記録", "l"], ["sd", "シグナル日", "l"], ["code", "コード", "l"], ["name", "銘柄", "l"],
-            ["mg", "高値からの抜け幅%", "", 2, 1], ["tr", "トレンド(相場/銘柄)", "l"], ["st", "状態", "l"], ["buy", "買値(翌日寄り)", "", 1],
+            ["mg", "高値からの抜け幅%", "", 2, 1], ["tr", "トレンド(相場/銘柄)", "l"], ["d25", "25日線乖離%", "", 1, 1], ["st", "状態", "l"], ["buy", "買値(翌日寄り)", "", 1],
             ["now", "現在値/決済値", "", 1], ["pl", "損益%", "", 2, 1], ["pls", "逆指値あり%", "", 2, 1],
             ["ed", "決済日", "l"], ["ns", "同日のシグナル数", "", 0], ["rec", "検出日", "l"]]
     today_sig = led[led["signal_date"].astype(str) == latest]
@@ -278,7 +285,7 @@ def main():
         print("今日のシグナル：なし")
     for _, r in today_sig.iterrows():
         print(f"  {r['name']}({r['code']}) 20日高値から+{float(r['margin_pct']):.2f}% "
-              f"（相場{r['mkt_up'] or '－'}・銘柄{r['stock_up'] or '－'}） → 翌営業日の寄りで買い")
+              f"（相場{r['mkt_up'] or '－'}・銘柄{r['stock_up'] or '－'}・25日線から{pd.to_numeric(r['dev25_pct'], errors='coerce'):+.1f}%） → 翌営業日の寄りで買い")
     print(f"買い待ち・保有中：{int(open_mask.sum())}件")
     print(summ)
 
