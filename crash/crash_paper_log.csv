@@ -1,0 +1,3 @@
+﻿signal_date,code,name,drop_pct,n_same_day,type,action,entry_date,entry_price,exit_date,exit_price,return_pct,return_with_stop_pct,stop_hit_date,status,unrealized_pct,ma200_pos,next_day_yang,open_below_prev_low,recorded_on
+2026-12-04,6525,KOKUSAI,-11.22,2,同時急落,買い,,,,,,,,エントリー待ち,,,,,2026-12-05
+2026-12-04,7735,SCREEN,-8.11,2,同時急落,買い,,,,,,,,エントリー待ち,,,,,2026-12-05
