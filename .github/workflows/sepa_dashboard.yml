@@ -1,4 +1,4 @@
-# 平日17:00(日本時間)にSEPAダッシュボード＋F7＋ふみ式＋急落リバウンドを作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
+# 平日17:00(日本時間)にSEPAダッシュボード＋F7＋ふみ式＋急落リバウンド＋強ブレイクを作って GitHub Pages に公開する（J-Quantsの株価は16:30頃更新）
 name: SEPA dashboard
 on:
   schedule:
@@ -54,6 +54,15 @@ jobs:
         run: |
           rm -f crash/crash_data.json
           python crash_build.py
+      - name: 強ブレイク（日経225・20日高値を+5%以上で抜けたペーパートレード）
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          TZ: Asia/Tokyo
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: |
+          rm -f breakout5/breakout5_data.json
+          python breakout5_build.py
       - name: Save J-Quants cache
         if: always()
         continue-on-error: true
@@ -76,5 +85,6 @@ jobs:
           if [ -d history ]; then git add history; fi
           if [ -f f7/f7_paper_log.csv ]; then git add f7/f7_paper_log.csv; fi
           if [ -f crash/crash_paper_log.csv ]; then git add crash/crash_paper_log.csv; fi
+          if [ -f breakout5/breakout5_paper_log.csv ]; then git add breakout5/breakout5_paper_log.csv; fi
           git diff --cached --quiet || git commit -m "SEPA dashboard $(TZ=Asia/Tokyo date +%F)"
           git push
