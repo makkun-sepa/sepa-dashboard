@@ -458,6 +458,36 @@ def load_bo5(path: str, data_date: str):
     return lists, dict(today=F["n_today"], open=F["n_open"])
 
 
+# ------------------------------------------------------------------ 決算予定
+def load_earn(path: str, data_date: str):
+    """earnings_build.py が作った JSON を読んで、タブ・銘柄ごとの次の決算日・件数を返す"""
+    if not path or not os.path.exists(path):
+        return [dict(id="earn", title="📅 決算予定", kind="earn", n=0, rows=[], cols=[["code", "コード", "l"]],
+                     desc="今日は決算予定日を取得できなかったよ（GitHubの「Actions」で決算予定のステップのログを見てね）。")], {}, None
+    with open(path, encoding="utf-8") as f:
+        F = json.load(f)
+    demo = "【テスト用データ：中身に意味はありません】" if F.get("demo") else ""
+    lists = []
+    for L in F["lists"]:
+        L = dict(L)
+        L["desc"] = demo + L["desc"]
+        lists.append(L)
+    return lists, F.get("next", {}), dict(week=F["n_week"], soon=F["n_soon"])
+
+
+def add_next_earnings(lists, nxt: dict):
+    """ペーパートレードのタブ（急落・強ブレイク）に「次の決算」列を足す"""
+    out = []
+    for L in lists:
+        if L.get("kind") in ("crash", "bo5") and L.get("rows") is not None:
+            L = dict(L)
+            L["rows"] = [dict(r, ne=(f"{nxt[r['code']]['d']}" + ("（予想）" if nxt[r['code']]["k"] == "予想" else ""))
+                              if r.get("code") in nxt else "") for r in L["rows"]]
+            L["cols"] = list(L["cols"]) + [["ne", "次の決算", "l"]]
+        out.append(L)
+    return out
+
+
 # ------------------------------------------------------------------ HTML
 def render(t, lists, charts, benches, meta, f7_lists=()) -> str:
     bl = []
@@ -539,6 +569,7 @@ td.l,th.l{text-align:left}tr:hover td{background:#f3f6ff}tr.sel td{background:#e
 .tab.fumi{border-color:#a3a3a3}.tab.fumi.on{background:#57534e;border-color:#57534e}
 .tab.crash{border-color:#60a5fa}.tab.crash.on{background:#1d4ed8;border-color:#1d4ed8}
 .tab.bo5{border-color:#f472b6}.tab.bo5.on{background:#be185d;border-color:#be185d}
+.tab.earn{border-color:#fbbf24}.tab.earn.on{background:#b45309;border-color:#b45309}
 tr.hot td{background:#fffbeb}td.kb{font-weight:600}td.memo{white-space:normal;min-width:180px;font-size:12px;color:var(--mute)}
 #chartbox{position:sticky;top:52px;align-self:start}
 #ctitle{font-weight:700;font-size:16px}#cinfo{color:var(--mute);font-size:12px;margin:2px 0 6px}
@@ -581,6 +612,7 @@ let cur=(D.lists.find(l=>cnt(l)>0)||D.lists.find(l=>l.rows.length)||D.lists[0]).
 const $=id=>document.getElementById(id);
 const fmt=(v,d=1)=>v==null||Number.isNaN(v)?"–":Number(v).toLocaleString("ja-JP",{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=v=>v==null?"":v>0?"pos":v<0?"neg":"";
+function nextEarn(code){const e=(D.meta.earnNext||{})[code];return e?` ／ 次の決算 ${e.d}（${e.k}）`:""}
 function head(){const m=D.meta,b=m.breadth;
  $("sub").textContent=`データ日付 ${m.date} ／ 作成 ${m.generated} ／ ${b.n}銘柄 ／ データ: ${m.source}`+(m.prev?` ／ 「NEW」は ${m.prev} との比較`:"");
  if(m.intraday)$("warn").innerHTML='<div class="warnbar">⚠️ 取引時間中に作ったから、今日の値段はまだ確定してないよ。15:30以降にもう一度動かすのがおすすめ！</div>';
@@ -591,6 +623,7 @@ function head(){const m=D.meta,b=m.breadth;
   $("regime").innerHTML=R.on?`<b>🟢 今日の地合い：新規買いOK</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${sg(R.dev)}${fmt(R.dev,2)}%</b> 上（${md(R.since)}から${R.days}営業日連続）。次の営業日の寄りで、新しく買ってもいい日だよ`
   :`<b>🔴 今日の地合い：新規買いはお休み</b><br>${R.idx} ${fmt(R.close)} が200日線 ${fmt(R.ma)} より <b>${fmt(R.dev,2)}%</b> 下（${md(R.since)}から${R.days}営業日連続）。新しくは買わない日。持ってる株は損切り・決済のルールどおりでOK`;}
  else $("regime").style.display="none";
+ if(m.earn)k.unshift([`${m.earn.week}銘柄 / ${m.earn.soon}銘柄`,"決算発表 7日以内 / 30日以内"]);
  if(m.bo5)k.unshift([`${m.bo5.today}件 / ${m.bo5.open}件`,"強ブレイク 今日のシグナル / 待ち・保有中(ペーパー)"]);
  if(m.crash)k.unshift([`${m.crash.today}件 / ${m.crash.open}件`,"急落 今日の同時急落 / 待ち・保有中(ペーパー)"]);
  if(m.fumi)k.unshift([`${m.fumi.clear}件 / ${m.fumi.one}件`,"ふみ式 全クリア / あと1つ"]);
@@ -642,7 +675,7 @@ function showF7(code,f){const C=D.charts[code],a=rowOf(code),L=D.lists.find(l=>l
  if(f.j_pos){const J=[["j_pos","月足",`位置${fmt(f.pos,0)}%`],["j_per","PER",f.per!=null?`${fmt(f.per)}倍${f.perk=="実"?"(実績)":""}`:""],["j_op","営業益",""],["j_div","配当",f.dy!=null?`利回り${fmt(f.dy,2)}%`:""],["j_mrg","信用買残",f.ld!=null?`出来高${fmt(f.ld)}日分・倍率${fmt(f.mr)}`:""],["j_ern","決算",(f.gr!=null?`前年比${f.gr>0?"+":""}${fmt(f.gr)}%`:"")+(f.rvp!=null?` 直近修正${f.rvp>0?"+":""}${fmt(f.rvp)}%`:"")],["j_trd","トレンド",f.dma!=null?`75日線から${f.dma>0?"+":""}${fmt(f.dma)}%`:""]];
   J.forEach(([k,n,v])=>it.push(`${f[k]} ${n} ${v}`));}
  if(f.sec)it.push(`業種 ${f.sec}`);if(f.memo)it.push(`メモ ${f.memo}`);
- $("cinfo").textContent=a?`日経225銘柄 ／ RS(225内) ${a.rs} ／ テンプレ ${a.tt}/8`:"日経225以外の銘柄（チャートはF7・急落リバウンドのデータから）";
+ $("cinfo").textContent=(a?`日経225銘柄 ／ RS(225内) ${a.rs} ／ テンプレ ${a.tt}/8`:"日経225以外の銘柄（チャートはF7・急落リバウンドのデータから）")+nextEarn(code);
  $("ttgrid").innerHTML=it.map(s=>`<div>${s}</div>`).join("")+(a?a.ttd.map((ok,i)=>`<div>${ok?"✅":"❌"} ${TTL[i]}</div>`).join(""):"");
  X={lines:[],mark:f.sd||null};
  if(f.bk!=null)X.lines.push([f.bk,"#f59e0b",[5,3],"ブレイク水準 "]);
@@ -652,7 +685,7 @@ function showF7(code,f){const C=D.charts[code],a=rowOf(code),L=D.lists.find(l=>l
 function show(code,f){if(f&&D.lists.find(l=>l.id==cur)?.cols)return showF7(code,f);X={lines:[],mark:null};
  const r=rowOf(code),C=D.charts[code];if(!C||!r)return;
  $("ctitle").innerHTML=`${code} ${r.name} <span class="${sgn(r.ret1d)}" style="font-size:13px">${fmt(r.last)}（${r.ret1d>0?"+":""}${fmt(r.ret1d)}%）</span>`;
- $("cinfo").textContent=`RS ${r.rs} ／ テンプレ ${r.tt}/8 ／ 高値から ${fmt(r.dd)}% ／ ピボット ${fmt(r.piv)}（${r.pivs=="ベース内"?"あと"+fmt(r.pivd)+"%":r.pivs}） ／ 出来高 今日${fmt(r.vol,2)}倍・10日${fmt(r.vol10,2)}倍`;
+ $("cinfo").textContent=`RS ${r.rs} ／ テンプレ ${r.tt}/8 ／ 高値から ${fmt(r.dd)}% ／ ピボット ${fmt(r.piv)}（${r.pivs=="ベース内"?"あと"+fmt(r.pivd)+"%":r.pivs}） ／ 出来高 今日${fmt(r.vol,2)}倍・10日${fmt(r.vol10,2)}倍`+nextEarn(code);
  $("ttgrid").innerHTML=r.ttd.map((ok,i)=>`<div>${ok?"✅":"❌"} ${TTL[i]}</div>`).join("");draw(C);}
 function draw(C){const cv=$("c1"),ov=$("c2"),box=$("cv"),dpr=window.devicePixelRatio||1,W=box.clientWidth,H=box.clientHeight;
  [cv,ov].forEach(x=>{x.width=W*dpr;x.height=H*dpr;x.getContext("2d").setTransform(dpr,0,0,dpr,0,0)});
@@ -709,6 +742,8 @@ def main():
                     help="f7_build.py が作ったJSON（なければF7タブは「計算できなかった」表示）")
     ap.add_argument("--crash", default=os.path.join(HERE, "crash", "crash_data.json"),
                     help="crash_build.py が作ったJSON（なければ急落タブは「計算できなかった」表示）")
+    ap.add_argument("--earn", default=os.path.join(HERE, "earnings", "earnings_data.json"),
+                    help="earnings_build.py が作ったJSON（なければ決算予定タブは「取得できなかった」表示）")
     ap.add_argument("--bo5", default=os.path.join(HERE, "breakout5", "breakout5_data.json"),
                     help="breakout5_build.py が作ったJSON（なければ強ブレイクタブは「計算できなかった」表示）")
     args = ap.parse_args()
@@ -750,11 +785,15 @@ def main():
     fumi_lists, fumi_kpi = load_fumi(args.fumi, today)
     crash_lists, crash_charts, crash_kpi = load_crash(args.crash, today)
     bo5_lists, bo5_kpi = load_bo5(args.bo5, today)
+    earn_lists, earn_next, earn_kpi = load_earn(args.earn, today)
+    crash_lists = add_next_earnings(crash_lists, earn_next)
+    bo5_lists = add_next_earnings(bo5_lists, earn_next)
     for k, v in crash_charts.items():
         charts.setdefault(k, v)  # 225銘柄はダッシュボードのチャート、KOKUSAIなどは急落リバウンド側のチャート
     meta = dict(date=today, generated=now.strftime("%Y-%m-%d %H:%M"), prev=prev, intraday=intraday,
-                source=source, f7=f7_kpi, fumi=fumi_kpi, crash=crash_kpi, bo5=bo5_kpi)
-    html = render(t, lists, charts, benches, meta, list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists))
+                source=source, f7=f7_kpi, fumi=fumi_kpi, crash=crash_kpi, bo5=bo5_kpi, earn=earn_kpi,
+                earnNext={c: dict(d=v["d"], k=v["k"]) for c, v in earn_next.items()})
+    html = render(t, lists, charts, benches, meta, list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists) + list(earn_lists))
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         f.write(html)
@@ -770,7 +809,7 @@ def main():
             continue
         names = "、".join(f"{r.name}({r.code})" for r in sub.head(8).itertuples())
         print(f"{title} {len(sub)}件  {names}{' …' if len(sub) > 8 else ''}")
-    for L in list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists):
+    for L in list(f7_lists) + list(fumi_lists) + list(crash_lists) + list(bo5_lists) + list(earn_lists):
         print(f"{L['title']} {L['n']}件")
     print(f"\nダッシュボード: {args.out}")
     if intraday:
