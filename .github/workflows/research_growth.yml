@@ -1,0 +1,54 @@
+# 検証用（手動で実行）：中小型成長株 × 上昇トレンド × 強ブレイク
+# 毎日のダッシュボードとはキャッシュを分ける（毎日の更新を重くしないため）。
+# 初回は10年分の日足と決算の取得で1〜2時間かかる。結果は「Artifacts」の research_out に入る。
+name: Research - growth breakout
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        description: "何年分さかのぼるか"
+        default: "10"
+permissions:
+  contents: read
+concurrency:
+  group: research-growth
+  cancel-in-progress: false
+jobs:
+  study:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install pandas numpy requests
+      # 検証用キャッシュ。なければ毎日のダッシュボードのキャッシュ（3年分）から始める
+      - name: Restore cache
+        uses: actions/cache/restore@v4
+        with:
+          path: jq_cache
+          key: jq-research-${{ github.run_id }}
+          restore-keys: |
+            jq-research-
+            jq-cache-
+      - name: 検証
+        timeout-minutes: 300
+        env:
+          TZ: Asia/Tokyo
+          JQUANTS_API_KEY: ${{ secrets.JQUANTS_API_KEY }}
+        run: python research/growth_breakout_study.py --years "${{ github.event.inputs.years }}" --out research_out
+      - name: Save cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: jq_cache
+          key: jq-research-${{ github.run_id }}
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: research_out
+          path: research_out
+          if-no-files-found: warn
